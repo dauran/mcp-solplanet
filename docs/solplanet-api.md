@@ -86,7 +86,7 @@ An empty `isno` means the whole station.
 |---|---|
 | ✅ `GET /plant/invList?current=1&pageSize=10&plantId={id}` | inverters (`isno` = serial) |
 | ✅ `GET /plant/batteryList?current=1&pageSize=10&stationId={id}` | batteries: state, SN, model, power |
-| ✅ `GET /inverter/findOneByisno?isno={isno}` | `stationid`, `psno`, `maxPower`, `isStorage`, `softver`… |
+| ✅ `GET /inverter/findOneByisno?isno={isno}` | `stationid`, `psno` (= the WiFi/LAN dongle serial, 12 chars), `maxPower`, `isStorage`, `softver`… |
 | ✅ `GET /plant/storage/detail/v2?id={id}&isno={isno}` | hybrid inverter detail: `pvList` per MPPT, `epsList` per phase, `soc`, `soh`, battery V/I/P |
 | ✅ `GET /plant/battery/detail?isno={isno}&stationId={id}` | battery settings (see below) |
 | ✅ `GET /tbinverterstorage/warnOrErrorDetail?stationId={id}&isno={isno}` | alarms |
