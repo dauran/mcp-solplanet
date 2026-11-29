@@ -41,7 +41,7 @@ Then only `SOLPLANET_ACCOUNT` is needed in the client config: no secret in any J
 Alternatives:
 
 - `SOLPLANET_PASSWORD` env var (any OS);
-- `SOLPLANET_TOKEN`: a token copied from a logged-in browser (`localStorage.token` on cloud.solplanet.net). Skips login, but you'll need to replace it when it expires.
+- `SOLPLANET_TOKEN` + `SOLPLANET_APITOKEN`: the `localStorage.token` value and the `apitoken` cookie of a logged-in browser on cloud.solplanet.net (the API requires both). Skips login, but you'll need to replace them when they expire.
 
 Check the setup from a terminal:
 
@@ -114,6 +114,7 @@ A TOU plan only applies once the battery is in `time_of_use` mode. `set_time_of_
 | `SOLPLANET_PASSWORD` | keychain | Password (macOS falls back to the keychain) |
 | `SOLPLANET_KEYCHAIN_SERVICE` | `mcp-solplanet` | Keychain service name |
 | `SOLPLANET_TOKEN` | | Pre-issued token, skips login |
+| `SOLPLANET_APITOKEN` | | `apitoken` cookie that goes with `SOLPLANET_TOKEN` |
 | `SOLPLANET_PLANT_ID` | first plant | Plant id |
 | `SOLPLANET_ISNO` | first inverter | Inverter serial number |
 | `SOLPLANET_ALLOW_WRITE` | off | `1` to expose the write tools |

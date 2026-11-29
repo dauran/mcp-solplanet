@@ -7,7 +7,7 @@ These notes were reconstructed from the `cloud.solplanet.net` front-end (network
 ## Basics
 
 - **Base URL**: `https://cloud.solplanet.net/api`
-- **Auth**: `token: <32 hex>` header (not `Authorization`, and no cookie needed). Missing or expired token → HTTP 444 and/or `code: "I400MP"`.
+- **Auth**: both a `token: <32 hex>` header (not `Authorization`) **and** an `apitoken=<JWT>` cookie, both returned by login. ✅ Token without the cookie → HTTP 444 `code: "I400JR"`. No token → HTTP 444 `code: "I400MP"`. Treat any 444 / `I400*` as "log in again".
 - **HTTP 200 means nothing**: always check `body.code === 200`. The payload is in `result`, or in `data` for login.
 - `msg` is in Chinese (`请求成功` = success). Ignore it.
 - Headers: `token`, `locale: en_US` (only changes the `msg` language), `Accept: application/json`.
@@ -18,7 +18,7 @@ These notes were reconstructed from the `cloud.solplanet.net` front-end (network
 POST /api/user/login?account=<email>&password=<password>
 ```
 
-Parameters go in the **query string**, and the password is sent in plain text (over HTTPS). Response: `data.token` (for the header), `data.apitoken`, `data.ipaddr`. The token lifetime is unknown, so re-login on 444 / `I400MP`.
+Parameters go in the **query string**, and the password is sent in plain text (over HTTPS, no client-side hashing). Response: `data.token` (→ `token` header), `data.apitoken` (a ~570-char JWT, → `apitoken` cookie; the front sets it with a 7-day expiry), `data.ipaddr`, `data.mobileEmail`. Lifetimes are unknown, so re-login on 444 / `I400*`.
 
 ## Station
 
@@ -46,7 +46,9 @@ Parameters go in the **query string**, and the password is sent in plain text (o
 
 ### Others
 
-✅ `/plant/getHighFlushFlag?stationid={id}`. 🔍 `/plant/plantList`, `/plant/info`, `/plant/dashboard`, `/plant/errlist/`, `/plant/setHighFlush`, `/plant/peakValleyPriceQuery` (+ `Save` / `Update`: peak/off-peak tariffs).
+✅ `GET /plant/plantList?own=1&type=1&name=&state=0` (front-end query) → `result` is an **array** of `{stationid, stationname, city, power, powerUnit, etoday, etodayUnit, etotal, etotalUnit, totalpower, status, ludt, …}`.
+
+✅ `/plant/getHighFlushFlag?stationid={id}`. 🔍 `/plant/info`, `/plant/dashboard`, `/plant/errlist/`, `/plant/setHighFlush`, `/plant/peakValleyPriceQuery` (+ `Save` / `Update`: peak/off-peak tariffs).
 
 ## History
 
