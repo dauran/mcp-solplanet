@@ -1,0 +1,33 @@
+[package]
+name = "mcp-solplanet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Lightweight local MCP server for the Solplanet Cloud API (PV, battery, grid monitoring and battery scheduling)"
+license = "MIT"
+repository = "https://github.com/dauran/mcp-solplanet"
+readme = "README.md"
+keywords = ["mcp", "solplanet", "solar", "battery", "inverter"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+libc = "0.2.191"
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io", "schemars"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "io-std", "sync", "time"] }
+
+# macOS: native TLS (Security.framework) keeps the binary small and avoids bundling a crypto stack.
+[target.'cfg(target_os = "macos")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "native-tls"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
