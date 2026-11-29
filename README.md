@@ -1,0 +1,142 @@
+# mcp-solplanet
+
+A small, local [MCP](https://modelcontextprotocol.io) server for **Solplanet** solar installations (hybrid inverter + battery), built on the Solplanet Cloud web API (`cloud.solplanet.net`).
+
+It lets an AI assistant (Claude Desktop, Claude Code, Cursor…) read your PV production, house consumption, battery and grid flows, browse the history, and, if you opt in, program the battery's time-of-use schedule.
+
+> ⚠️ The Solplanet Cloud API is **undocumented**. It was reverse-engineered from the web front-end (see [`docs/solplanet-api.md`](docs/solplanet-api.md)) and may change without notice. Use the write tools carefully.
+
+## Why it's light
+
+- Single static Rust binary (~4 MB), no runtime to install.
+- stdio transport: no open port, and the MCP client manages the process lifecycle.
+- Single-threaded Tokio runtime. **~5 MB RSS**, 0 % CPU while idle (it blocks on stdin).
+- No background polling: each tool call makes a handful of HTTPS requests, and that's it.
+- Outputs are compact JSON with normalised units, so they don't flood the model's context.
+
+## Install
+
+Requires a Rust toolchain (`rustup`).
+
+```sh
+cargo install --git https://github.com/dauran/mcp-solplanet
+# → ~/.cargo/bin/mcp-solplanet
+```
+
+Or from a clone: `cargo build --release` → `target/release/mcp-solplanet`.
+
+## Credentials
+
+The server logs in with your Solplanet Cloud account and keeps the token in memory. It logs in again automatically when the token expires.
+
+**macOS (recommended): keychain.** Store the password once:
+
+```sh
+security add-generic-password -s mcp-solplanet -a you@example.com -w
+# prompts for the password
+```
+
+Then only `SOLPLANET_ACCOUNT` is needed in the client config: no secret in any JSON file.
+
+Alternatives:
+
+- `SOLPLANET_PASSWORD` env var (any OS);
+- `SOLPLANET_TOKEN`: a token copied from a logged-in browser (`localStorage.token` on cloud.solplanet.net). Skips login, but you'll need to replace it when it expires.
+
+Check the setup from a terminal:
+
+```sh
+SOLPLANET_ACCOUNT=you@example.com mcp-solplanet --check
+# ok: plant 1234567 / inverter UR020K… (psno …, max 20000 W)
+# {"pv":310.0,"pv_u":"W", …}
+```
+
+## Client configuration
+
+### Claude Code
+
+```sh
+claude mcp add solplanet --scope user \
+  -e SOLPLANET_ACCOUNT=you@example.com \
+  -- ~/.cargo/bin/mcp-solplanet
+```
+
+### Claude Desktop
+
+`~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "solplanet": {
+      "command": "/Users/you/.cargo/bin/mcp-solplanet",
+      "env": {
+        "SOLPLANET_ACCOUNT": "you@example.com"
+      }
+    }
+  }
+}
+```
+
+Use an absolute path (no `~`). Add `"SOLPLANET_ALLOW_WRITE": "1"` to enable the control tools.
+
+## Tools
+
+| Tool | What it returns |
+|---|---|
+| `get_realtime` | PV, load, battery, grid power (W) and battery SOC (%), with charging/discharging and importing/exporting states |
+| `get_today_summary` | Today's production and consumption split, self-consumption / self-sufficiency rates (day, month, year, total), savings, buy/sell prices, weather |
+| `get_history` | `daily` (hourly kWh by default, or raw 10-min kW) incl. battery charge/discharge and SOC; `week` / `month` (kWh per day); `year` (per month); `total` (per year). Optional `series` filter |
+| `get_battery_config` | Battery work mode, charge/discharge SOC limits, the stored time-of-use plan of each weekday, custom-mode slots (decoded) |
+| `get_device_status` | Inverter detail (MPPT strings, phases, battery voltage/current/SOH), battery modules, active alarms |
+| `set_time_of_use_plan` ✍️ | Programs the TOU plan for given weekdays (e.g. grid charging during off-peak hours up to a target SOC) |
+| `set_battery_mode` ✍️ | Switches the work mode (`self_consumption`, `backup`, `custom`, `time_of_use`, `off_grid`) and/or the SOC limits |
+
+Conventions: `battery_w > 0` = discharging, `< 0` = charging. `grid_w > 0` = importing, `< 0` = exporting.
+
+### Write tools ✍️
+
+The write tools are **not registered** unless `SOLPLANET_ALLOW_WRITE=1`. When enabled:
+
+- they default to `dry_run: true` and return the exact command that would be sent. The model has to call them again with `dry_run: false`;
+- inputs are validated before anything goes out: slots contiguous from 00:00 to 24:00, 6 max, 5-minute steps, power ≤ inverter max, target SOC within `[discharge_max, charge_max]`, `charge_max` ∈ [50, 100], `discharge_max` ∈ [10, 45];
+- `set_battery_mode` is read-modify-write: it re-sends the battery brand/model/module count exactly as the inverter reports them;
+- every write is followed by a read-back, which is included in the result;
+- they carry MCP `destructiveHint` annotations, so clients ask for confirmation.
+
+A TOU plan only applies once the battery is in `time_of_use` mode. `set_time_of_use_plan` warns you when it isn't.
+
+## Environment
+
+| Variable | Default | |
+|---|---|---|
+| `SOLPLANET_ACCOUNT` | | Account e-mail |
+| `SOLPLANET_PASSWORD` | keychain | Password (macOS falls back to the keychain) |
+| `SOLPLANET_KEYCHAIN_SERVICE` | `mcp-solplanet` | Keychain service name |
+| `SOLPLANET_TOKEN` | | Pre-issued token, skips login |
+| `SOLPLANET_PLANT_ID` | first plant | Plant id |
+| `SOLPLANET_ISNO` | first inverter | Inverter serial number |
+| `SOLPLANET_ALLOW_WRITE` | off | `1` to expose the write tools |
+| `SOLPLANET_BASE_URL` | `https://cloud.solplanet.net/api` | API base URL |
+| `SOLPLANET_LOCALE` | `en_US` | `locale` header |
+| `SOLPLANET_TIMEOUT_SECS` | `20` | HTTP timeout |
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org).
+
+## Roadmap
+
+- Local dongle API (`http://<dongle>:8484/getdev.cgi`) for realtime data without the cloud.
+- `setdefine` (custom mode weekly slots).
+- Off-peak tariff (`peakValleyPrice*`) read/write.
+
+## License
+
+MIT

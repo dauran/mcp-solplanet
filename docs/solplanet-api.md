@@ -1,0 +1,175 @@
+# Solplanet Cloud API (reverse-engineered)
+
+These notes were reconstructed from the `cloud.solplanet.net` front-end (network calls and JS bundles). There is no official documentation behind it: this is the website's internal API and it can change without notice.
+
+✅ = called and checked on a real installation (ASW020K-TH hybrid inverter, 2 × Ai-HB G2 batteries). 🔍 = seen in the front-end code, not exercised.
+
+## Basics
+
+- **Base URL**: `https://cloud.solplanet.net/api`
+- **Auth**: `token: <32 hex>` header (not `Authorization`, and no cookie needed). Missing or expired token → HTTP 444 and/or `code: "I400MP"`.
+- **HTTP 200 means nothing**: always check `body.code === 200`. The payload is in `result`, or in `data` for login.
+- `msg` is in Chinese (`请求成功` = success). Ignore it.
+- Headers: `token`, `locale: en_US` (only changes the `msg` language), `Accept: application/json`.
+
+### Login ✅ (front-end code read)
+
+```
+POST /api/user/login?account=<email>&password=<password>
+```
+
+Parameters go in the **query string**, and the password is sent in plain text (over HTTPS). Response: `data.token` (for the header), `data.apitoken`, `data.ipaddr`. The token lifetime is unknown, so re-login on 444 / `I400MP`.
+
+## Station
+
+### ✅ `GET /plant/plantDetailFlow?plantId={id}`: realtime flows
+
+```json
+{
+  "pv": 310.0,   "pv_u": "W",
+  "load": 3.964, "load_u": "kW",
+  "battery": 3.634, "battery_u": "kW",
+  "grid": 20.0,  "grid_u": "W",
+  "soc": "11",   "soc_u": "%",
+  "storageFlag": true, "meterFlag": true,
+  "lastUpdateTime": "2026-11-29 08:23:08"
+}
+```
+
+- **Units vary** (W or kW depending on the value), so always normalise with the `*_u` fields.
+- `soc` is a string.
+- Sign convention: `load = pv + battery + grid`. So `battery > 0` = discharging, `grid > 0` = importing.
+
+### ✅ `GET /plant/detail/international?id={id}`
+
+`result.{permissions, weather, detail}`. Useful `detail` fields: `ePower` (W), `eToday` / `eTotal` (kWh), `dailyProduction` `{ac, dc, consumption}`, `dailyConsumption` `{consumed, feedIn, supplied}`, `dayRate` / `monthRate` / `yearRate` / `totalRate` `{selfConsumption, selfSufficiency}`, `buyxs` / `gainxs` (buy/sell price), `savings`, `totalpower`, `timezone`. It also returns a `portkey` internal key, which should never be logged.
+
+### Others
+
+✅ `/plant/getHighFlushFlag?stationid={id}`. 🔍 `/plant/plantList`, `/plant/info`, `/plant/dashboard`, `/plant/errlist/`, `/plant/setHighFlush`, `/plant/peakValleyPriceQuery` (+ `Save` / `Update`: peak/off-peak tariffs).
+
+## History
+
+✅ `GET /chart/production/international/{period}?plantId={id}&isno=&date={date}`
+
+| `period` | `date` | points | unit |
+|---|---|---|---|
+| `daily` | `2026-11-28` | 144 (10 min, `x` = `"00:00"` … `"23:50"`) | kW |
+| `week` | `2026-11-23,2026-11-29` (Mon,Sun) | 7 | kWh |
+| `month` | `2026-11` | 28–31 | kWh |
+| `year` | `2026` | 12 | kWh |
+| `total` | ISO datetime | 1 per year | kWh |
+
+An empty `isno` means the whole station.
+
+```json
+{
+  "x": ["00:00", "00:10"],
+  "unit": "kW",
+  "productionData":  {"dc": 50.6, "selfConsumption": 34.19, "battery": 16.5, "gridFeedIn": 16.41},
+  "consumptionData": {"consumption": 41.74, "selfConsumption": 34.19, "gridSupplied": 7.55},
+  "data": {
+    "ac": [], "dc": [], "consumption": [], "supplied": [], "feedIn": [],
+    "acFeedIn": [], "selfConsumption": [],
+    "batteryCharge": [], "batteryDischarge": [], "soc": []
+  }
+}
+```
+
+`batteryCharge`, `batteryDischarge`, `soc`, `selfConsumption` and `acFeedIn` only exist for `daily`. Values are **strings** for daily/week/month and **numbers** for year/total. `supplied` = imported from the grid, `feedIn` = exported.
+
+## Devices
+
+| Endpoint | Returns |
+|---|---|
+| ✅ `GET /plant/invList?current=1&pageSize=10&plantId={id}` | inverters (`isno` = serial) |
+| ✅ `GET /plant/batteryList?current=1&pageSize=10&stationId={id}` | batteries: state, SN, model, power |
+| ✅ `GET /inverter/findOneByisno?isno={isno}` | `stationid`, `psno`, `maxPower`, `isStorage`, `softver`… |
+| ✅ `GET /plant/storage/detail/v2?id={id}&isno={isno}` | hybrid inverter detail: `pvList` per MPPT, `epsList` per phase, `soc`, `soh`, battery V/I/P |
+| ✅ `GET /plant/battery/detail?isno={isno}&stationId={id}` | battery settings (see below) |
+| ✅ `GET /tbinverterstorage/warnOrErrorDetail?stationId={id}&isno={isno}` | alarms |
+
+`storage/detail/v2.timeStr` can lag several hours behind `plantDetailFlow`. For realtime data, use the latter.
+
+## Remote control (`tbremotecmd`)
+
+```
+GET  /api/tbremotecmd/remoteRead/{action}?id=…&isno=…&psno=…&cmd=<int>
+POST /api/tbremotecmd/remote/{action}?id=…&isno=…&psno=…&cmd=<url-encoded JSON>
+```
+
+`id` = station id. Writes put **everything in the query string** (`cmd` = stringified JSON), with no body. Commands are relayed to the dongle: if the inverter is unreachable you get `code: 10012` (`设备不在线`, "device offline") with an HTTP 200.
+
+### Battery work mode: `setbattery`
+
+Read: ✅ `GET /plant/battery/detail` → `{"mod_r": 2, "type": 1, "muf": 5, "mod": 9, "num": 6, "charge_max": 100, "discharge_max": 10}`
+
+Write: 🔍 `POST remote/setbattery`, `cmd = {mod_r, type, muf, mod, num, charge_max, discharge_max}`.
+
+| Mode | `mod_r` | `type` | Behaviour |
+|---|---|---|---|
+| Self-consumption | 2 | 1 | Load > battery > grid |
+| Backup | 3 | 1 | Battery > load > grid |
+| Custom | 4 | 1 | weekly slots (`setdefine`) |
+| Time of use | 5 | 1 | per-day plan (`setchargeplan`) |
+| Simple | 6 | 1 | `setsimplemode` |
+| Off-grid | 1 | 2 | Load > battery |
+
+`charge_max` ∈ [50, 100] %, `discharge_max` ∈ [10, 45] % (minimum SOC / outage reserve). `setbattery` sends the whole config (brand `muf`, model `mod`, module count `num`): always re-read `battery/detail` and send those values back unchanged.
+
+### Custom mode: `getdefine` / `setdefine`
+
+✅ `remoteRead/getdefine?cmd=0` → `{"Pin": 3000, "Pout": 3000, "Mon": [184595458, 285258755, 0, 0, 0, 0], "Tus": […], "Wen": […], …, "Sun": […]}` (yes, `Tus` and `Wen`).
+
+- `Pin` / `Pout`: charge / discharge power (W).
+- 6 slots per day, `0` = empty. Each slot is an integer whose 8-digit hex is `HH mm DD TT`: start hour, start minute, duration in **minutes** (≤ 255), `02` = charge / `03` = discharge. E.g. `184595458` = `0x0b00b402` → 11:00, 180 min, charge.
+- Max 3 charge + 3 discharge per day, no overlap.
+
+🔍 `POST remote/setdefine`, `cmd = {Pin, Pout, Mon:[…], …, Sun:[…]}`.
+
+### Time of use: `getchargeplan` / `setchargeplan`
+
+✅ `remoteRead/getchargeplan?cmd={1..7}` (1 = Monday) → `{"mode": 0, "date": 1, "plan": []}`
+
+🔍 `POST remote/setchargeplan`, base params + `plantId={id}`:
+
+```json
+{
+  "date": 1,
+  "mode": 1,
+  "plan": [
+    {"s": "00:00", "e": "06:00", "g": 1, "p": 5000, "o": 80},
+    {"s": "06:00", "e": "24:00", "g": 0, "p": 5000, "o": 10}
+  ]
+}
+```
+
+- `mode`: `1` = battery priority, `2` = load priority.
+- `s` / `e`: `HH:mm`, 5-minute steps, slots **contiguous** from `00:00` to `24:00`, 6 max.
+- `g`: allow grid charging on this slot (0/1).
+- `p`: power (W), ≤ `maxPower`.
+- `o`: target SOC (%), within `[discharge_max, charge_max]`.
+- The exact semantics of `p` / `o` depending on `mode` still need validating on a test slot.
+
+🔍 `POST remote/copychargeplan`, `cmd = {original_plan: 1, target_plan: [2,3,4,5]}`. ✅ `remoteRead/getchargestatus?cmd=1` → `{m1, t2, w3, t4, f5, s6, s7}`, presumably a "plan defined" flag per day.
+
+Then switch to TOU with `setbattery` (`mod_r: 5, type: 1`).
+
+### Simple mode 🔍
+
+`getsimplemode` / `setsimplemode`, `cmd = {startTime, endTime, mode, power?}`. Answers `10012` on the reference inverter: probably unsupported by its firmware.
+
+## Local dongle API
+
+Solplanet dongles also expose an HTTP API on the LAN (`http://<dongle-ip>:8484/getdev.cgi?device=2`, `invinfo.cgi`…). The Home Assistant integration `calvinbui/home-assistant-solplanet` and evcc both use it. No cloud, no token, low latency: worth using for realtime data.
+
+## Endpoint inventory (from the JS bundles, mostly untested)
+
+- **plant**: `plantList`, `info`, `create`, `update`, `delete`, `detail/international`, `plantDetailFlow`, `dashboard`, `invList`, `batteryList`, `battery/detail`, `storage/detail/v2`, `envsensorList`, `chargeList`, `errlist/`, `getHighFlushFlag`, `setHighFlush`, `peakValleyPriceQuery/Save/Update`, `reCalcInverter`, `share`, `cancelShare`, `plantShareUser`, `addPmu`, `deletePmu`, `uploadImage`
+- **chart**: `production/international/{daily,week,month,year,total}`, `inverter/production/international/v3/`, `inverter/production/international/totalEnergy`, `hyperbola`, `envsensor/hyperbola`, `user/production/`, `user/comparison/`
+- **inverter**: `findOneByisno`, `updateByname`, `download`
+- **tbremotecmd**: `remote/{action}`, `remoteRead/{action}`, `timeDetail`, `fdbg`, `remote/setscan`
+- **charger (EV)**: `ChargeDetailBySn`, `getChargerOperateInfo`, `pileOrdersChart`, `pileUsers`, `getFirmwares`, `getMeterTypes`
+- **report / batchJob**: `report/reportList`, `report/save`, `report/testEmail`, `batchJob/report/{page,save,delete}`
+- **user / login**: `user/login`, `login/account`, `login/outLogin`, `currentUser`, `user/userprofile`, `user/changepwd`…
+- **misc**: `optimizer/getOptimizerList`, `dict/dictList`, `notices`, `service/fault/getCsWarrantyInfoes`

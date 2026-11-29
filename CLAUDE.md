@@ -1,0 +1,11 @@
+# mcp-solplanet
+
+Local stdio MCP server (Rust, rmcp) for the undocumented Solplanet Cloud API.
+
+- Docs, comments and commit messages in English. Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `ci:`, `chore:`).
+- Keep it light: single-threaded Tokio runtime, no background tasks, no new heavy dependencies.
+- Tool outputs: compact JSON, normalised units (W, kWh, %), no internal keys (`portkey`, tokens).
+- API knowledge lives in `docs/solplanet-api.md`: update it when an endpoint is verified (🔍 → ✅).
+- Write tools stay behind `SOLPLANET_ALLOW_WRITE`, default to `dry_run`, validate inputs and read back after writing.
+- Never log or return the password or the token; reqwest errors go through `without_url()`.
+- Before committing: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
