@@ -61,9 +61,18 @@ claude mcp add solplanet --scope user \
   -- ~/.cargo/bin/mcp-solplanet
 ```
 
-### Claude Desktop
+### Claude Desktop: one-click extension (recommended)
 
-`~/Library/Application Support/Claude/claude_desktop_config.json`:
+```sh
+./scripts/pack-mcpb.sh        # needs cargo + npx; builds target/mcp-solplanet.mcpb
+open target/mcp-solplanet.mcpb
+```
+
+Claude Desktop shows an install dialog, then a settings form: account e-mail, password (stored in the macOS keychain by Claude Desktop; leave it empty to use the `security` keychain item above) and the opt-in switch for the write tools. Update it by re-running the script and opening the new bundle.
+
+### Claude Desktop: manual config
+
+Quit Claude Desktop first (⌘Q): it rewrites this file itself. Then edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ```json
 {

@@ -69,7 +69,9 @@ fn var(name: &str) -> Option<String> {
     env::var(name)
         .ok()
         .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
+        // An unset optional field of a Claude Desktop extension may arrive as the raw
+        // `${user_config.x}` placeholder: treat it as unset.
+        .filter(|v| !v.is_empty() && !v.starts_with("${"))
 }
 
 #[cfg(target_os = "macos")]

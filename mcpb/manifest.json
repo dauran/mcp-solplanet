@@ -1,0 +1,66 @@
+{
+  "$schema": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/schemas/mcpb-manifest-latest.schema.json",
+  "manifest_version": "0.3",
+  "name": "mcp-solplanet",
+  "display_name": "Solplanet",
+  "version": "0.1.0",
+  "description": "Solplanet solar installation: PV, house load, battery and grid flows, history, battery schedule.",
+  "long_description": "Local MCP server for the Solplanet Cloud API (cloud.solplanet.net). Reads realtime power flows, daily/weekly/monthly history, battery configuration and alarms. Optional, opt-in tools program the battery mode and time-of-use plan, with dry-run by default.",
+  "author": {
+    "name": "Arnaud Jeulin",
+    "email": "arnaud@dauran.com",
+    "url": "https://github.com/dauran"
+  },
+  "homepage": "https://github.com/dauran/mcp-solplanet",
+  "documentation": "https://github.com/dauran/mcp-solplanet#readme",
+  "support": "https://github.com/dauran/mcp-solplanet/issues",
+  "license": "MIT",
+  "keywords": ["solar", "solplanet", "battery", "inverter", "energy"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/mcp-solplanet",
+    "mcp_config": {
+      "command": "${__dirname}/server/mcp-solplanet",
+      "args": [],
+      "env": {
+        "SOLPLANET_ACCOUNT": "${user_config.account}",
+        "SOLPLANET_PASSWORD": "${user_config.password}",
+        "SOLPLANET_ALLOW_WRITE": "${user_config.allow_write}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "get_realtime", "description": "Current PV, load, battery and grid power (W) and battery SOC" },
+    { "name": "get_today_summary", "description": "Today's production, consumption split, self-consumption rates, savings, weather" },
+    { "name": "get_history", "description": "Daily (hourly kWh), weekly, monthly, yearly and total energy history" },
+    { "name": "get_battery_config", "description": "Battery work mode, SOC limits, time-of-use plans and custom-mode slots" },
+    { "name": "get_device_status", "description": "Inverter and battery hardware status, active alarms" },
+    { "name": "set_time_of_use_plan", "description": "Program the time-of-use plan of given weekdays (opt-in, dry-run by default)" },
+    { "name": "set_battery_mode", "description": "Change the battery work mode and SOC limits (opt-in, dry-run by default)" }
+  ],
+  "compatibility": {
+    "platforms": ["darwin"]
+  },
+  "user_config": {
+    "account": {
+      "type": "string",
+      "title": "Solplanet account",
+      "description": "E-mail used to log in to cloud.solplanet.net",
+      "required": true
+    },
+    "password": {
+      "type": "string",
+      "title": "Password",
+      "description": "Stored by Claude Desktop in the macOS keychain. Leave empty to use the keychain item created with: security add-generic-password -s mcp-solplanet -a <account> -w",
+      "sensitive": true,
+      "required": false
+    },
+    "allow_write": {
+      "type": "boolean",
+      "title": "Enable battery control tools",
+      "description": "Expose set_battery_mode and set_time_of_use_plan. They default to dry-run, but can change the inverter configuration.",
+      "default": false,
+      "required": false
+    }
+  }
+}
