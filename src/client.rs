@@ -2,7 +2,9 @@
 //!
 //! Quirks handled here so the tools don't have to:
 //! - HTTP 200 means nothing: success is `body.code == 200`.
-//! - Expired/missing token: HTTP 444 and/or `code: "I400MP"` → one re-login + retry.
+//! - Auth needs both the `token` header and the `apitoken` cookie (a JWT), both
+//!   returned by login. Missing/expired → HTTP 444 and/or `code: "I400xx"`
+//!   (`I400MP` no token, `I400JR` no/invalid cookie) → one re-login + retry.
 //! - Payload lives in `result` (most endpoints) or `data` (login).
 //! - Remote commands answer `code: 10012` when the dongle is offline.
 //! - Writes pass everything in the query string, `cmd` being a JSON string.
@@ -18,7 +20,8 @@ use crate::config::Config;
 use crate::util::{find_scalar, num};
 
 const CODE_OFFLINE: &str = "10012";
-const CODE_AUTH: &str = "I400MP";
+/// Auth failures: `I400MP` (no token), `I400JR` (missing/invalid `apitoken` cookie).
+const CODE_AUTH_PREFIX: &str = "I400";
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -53,10 +56,17 @@ pub struct Station {
     pub max_power_w: Option<f64>,
 }
 
+/// Credentials returned by login: `token` header + `apitoken` cookie.
+#[derive(Clone, PartialEq, Eq)]
+struct Session {
+    token: String,
+    apitoken: Option<String>,
+}
+
 pub struct Client {
     cfg: Config,
     http: reqwest::Client,
-    token: Mutex<Option<String>>,
+    session: Mutex<Option<Session>>,
     station: OnceCell<Station>,
 }
 
@@ -67,11 +77,14 @@ impl Client {
             .user_agent(concat!("mcp-solplanet/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| ApiError::Other(format!("cannot build HTTP client: {e}")))?;
-        let token = Mutex::new(cfg.token.clone());
+        let session = Mutex::new(cfg.token.clone().map(|token| Session {
+            token,
+            apitoken: cfg.apitoken.clone(),
+        }));
         Ok(Self {
             cfg,
             http,
-            token,
+            session,
             station: OnceCell::new(),
         })
     }
@@ -91,12 +104,15 @@ impl Client {
     async fn call(&self, method: Method, path: &str, params: &[(&str, String)]) -> Result<Value> {
         let mut relogged = false;
         loop {
-            let token = self.ensure_token().await?;
-            match self.send(method.clone(), path, params, Some(&token)).await {
+            let session = self.ensure_session().await?;
+            match self
+                .send(method.clone(), path, params, Some(&session))
+                .await
+            {
                 Err(ApiError::Auth(msg)) if !relogged => {
-                    // Token expired: drop it and log in again, once.
-                    let mut guard = self.token.lock().await;
-                    if guard.as_deref() == Some(token.as_str()) {
+                    // Session expired: drop it and log in again, once.
+                    let mut guard = self.session.lock().await;
+                    if guard.as_ref() == Some(&session) {
                         *guard = None;
                     }
                     drop(guard);
@@ -116,17 +132,17 @@ impl Client {
         self.cfg.account.is_some()
     }
 
-    async fn ensure_token(&self) -> Result<String> {
-        let mut guard = self.token.lock().await;
-        if let Some(t) = guard.as_ref() {
-            return Ok(t.clone());
+    async fn ensure_session(&self) -> Result<Session> {
+        let mut guard = self.session.lock().await;
+        if let Some(s) = guard.as_ref() {
+            return Ok(s.clone());
         }
-        let t = self.login().await?;
-        *guard = Some(t.clone());
-        Ok(t)
+        let s = self.login().await?;
+        *guard = Some(s.clone());
+        Ok(s)
     }
 
-    async fn login(&self) -> Result<String> {
+    async fn login(&self) -> Result<Session> {
         let account = self.cfg.account.clone().ok_or_else(|| {
             ApiError::Auth("set SOLPLANET_ACCOUNT (and a keychain item or SOLPLANET_PASSWORD), or SOLPLANET_TOKEN".into())
         })?;
@@ -139,11 +155,18 @@ impl Client {
                 ApiError::Other(m) => ApiError::Auth(m),
                 e => e,
             })?;
-        data.get("token")
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| ApiError::Auth("login succeeded but no token in response".into()))
+        let field = |k: &str| {
+            data.get(k)
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        let token = field("token")
+            .ok_or_else(|| ApiError::Auth("login succeeded but no token in response".into()))?;
+        Ok(Session {
+            token,
+            apitoken: field("apitoken"),
+        })
     }
 
     async fn send(
@@ -151,7 +174,7 @@ impl Client {
         method: Method,
         path: &str,
         params: &[(&str, String)],
-        token: Option<&str>,
+        session: Option<&Session>,
     ) -> Result<Value> {
         let url = format!("{}{}", self.cfg.base_url, path);
         let mut req = self
@@ -161,8 +184,11 @@ impl Client {
             .header("locale", &self.cfg.locale)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json");
-        if let Some(t) = token {
-            req = req.header("token", t);
+        if let Some(s) = session {
+            req = req.header("token", &s.token);
+            if let Some(api) = &s.apitoken {
+                req = req.header("Cookie", format!("apitoken={api}"));
+            }
         }
         // `without_url()`: the login URL carries the password in its query string.
         let resp = req
@@ -190,7 +216,13 @@ impl Client {
                 let list = self
                     .get(
                         "/plant/plantList",
-                        &[("current", "1".into()), ("pageSize", "10".into())],
+                        // Same query as the web front-end; result is an array of plants.
+                        &[
+                            ("own", "1".into()),
+                            ("type", "1".into()),
+                            ("name", String::new()),
+                            ("state", "0".into()),
+                        ],
                     )
                     .await?;
                 find_scalar(&list, &["id", "plantId", "stationId", "stationid"]).ok_or_else(
@@ -282,7 +314,11 @@ fn interpret(path: &str, status: StatusCode, body: Value) -> Result<Value> {
         .unwrap_or("")
         .to_owned();
 
-    if status.as_u16() == 444 || code.as_deref() == Some(CODE_AUTH) {
+    if status.as_u16() == 444
+        || code
+            .as_deref()
+            .is_some_and(|c| c.starts_with(CODE_AUTH_PREFIX))
+    {
         return Err(ApiError::Auth(format!("{path}: token rejected")));
     }
     match code.as_deref() {
@@ -338,6 +374,8 @@ mod tests {
         assert!(matches!(auth, ApiError::Auth(_)));
         let auth2 = interpret("/x", StatusCode::OK, json!({"code": "I400MP"})).unwrap_err();
         assert!(matches!(auth2, ApiError::Auth(_)));
+        let cookie = interpret("/x", StatusCode::OK, json!({"code": "I400JR"})).unwrap_err();
+        assert!(matches!(cookie, ApiError::Auth(_)));
         let off = interpret(
             "/x",
             StatusCode::OK,

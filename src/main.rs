@@ -20,6 +20,7 @@ Environment:\n\
   SOLPLANET_PASSWORD          password (optional on macOS: read from the keychain)\n\
   SOLPLANET_KEYCHAIN_SERVICE  keychain service name (default: mcp-solplanet)\n\
   SOLPLANET_TOKEN             pre-issued token, skips login\n\
+  SOLPLANET_APITOKEN          `apitoken` cookie that goes with SOLPLANET_TOKEN\n\
   SOLPLANET_PLANT_ID          plant id (default: first plant of the account)\n\
   SOLPLANET_ISNO              inverter serial (default: first inverter of the plant)\n\
   SOLPLANET_ALLOW_WRITE       1 to expose the battery control tools (default: off)\n\

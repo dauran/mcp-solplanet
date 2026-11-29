@@ -18,6 +18,8 @@ pub struct Config {
     pub password: Option<String>,
     /// Pre-issued token (`localStorage.token` from a logged-in browser). Skips login.
     pub token: Option<String>,
+    /// `apitoken` cookie matching `token` (the API requires both).
+    pub apitoken: Option<String>,
     pub keychain_service: String,
     pub plant_id: Option<String>,
     pub isno: Option<String>,
@@ -37,6 +39,7 @@ impl Config {
             account: var("SOLPLANET_ACCOUNT"),
             password: var("SOLPLANET_PASSWORD"),
             token: var("SOLPLANET_TOKEN"),
+            apitoken: var("SOLPLANET_APITOKEN"),
             keychain_service: var("SOLPLANET_KEYCHAIN_SERVICE")
                 .unwrap_or_else(|| DEFAULT_KEYCHAIN_SERVICE.to_owned()),
             plant_id: var("SOLPLANET_PLANT_ID"),
