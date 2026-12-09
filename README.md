@@ -115,6 +115,24 @@ The write tools are **not registered** unless `SOLPLANET_ALLOW_WRITE=1`. When en
 
 A TOU plan only applies once the battery is in `time_of_use` mode. `set_time_of_use_plan` warns you when it isn't.
 
+## Use it as a library
+
+The crate is also a library (`mcp_solplanet`): the same client and tools, without the stdio transport. A host such as an app builds the configuration itself, with the password it keeps in its own secret store, and runs the tools by name:
+
+```rust
+use mcp_solplanet::{client::Client, config::Config, server::SolplanetServer};
+
+let cfg = Config {
+    account: Some("you@example.com".to_owned()),
+    password: Some(password_from_your_keychain),
+    ..Config::default()
+};
+let server = SolplanetServer::new(Client::new(cfg)?);
+let json = server.call("get_realtime", "{}").await?;
+```
+
+Nothing is read from the environment and `/usr/bin/security` is never run on that path. The write tools answer only with `allow_write: true`, and keep their `dry_run` default. `mcp-solplanet --tool <name> ['<json>']` runs the same call from a terminal.
+
 ## Environment
 
 | Variable | Default | |
