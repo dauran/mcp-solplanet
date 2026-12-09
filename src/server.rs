@@ -51,6 +51,34 @@ impl SolplanetServer {
             tool_router,
         }
     }
+
+    /// Run a tool by name with its arguments as a JSON object and return what an MCP client
+    /// would get, without the MCP transport: for `--tool` and for hosts that embed the
+    /// library. The write tools answer only when the configuration allows them, as over MCP.
+    pub async fn call(&self, name: &str, arguments: &str) -> ToolResult {
+        fn parse<T: serde::de::DeserializeOwned>(arguments: &str) -> Result<Parameters<T>, String> {
+            serde_json::from_str(arguments)
+                .map(Parameters)
+                .map_err(|e| format!("arguments: {e}"))
+        }
+        let write = self.client.config().allow_write;
+        match name {
+            "get_realtime" => self.get_realtime().await,
+            "get_today_summary" => self.get_today_summary().await,
+            "get_history" => self.get_history(parse(arguments)?).await,
+            "get_battery_config" => self.get_battery_config(parse(arguments)?).await,
+            "get_device_status" => self.get_device_status().await,
+            "set_time_of_use_plan" if write => self.set_time_of_use_plan(parse(arguments)?).await,
+            "set_battery_mode" if write => self.set_battery_mode(parse(arguments)?).await,
+            "set_time_of_use_plan" | "set_battery_mode" => Err(format!(
+                "tool '{name}' is disabled: the write tools are not enabled"
+            )),
+            other => Err(format!(
+                "unknown tool '{other}' (get_realtime, get_today_summary, get_history, \
+                 get_battery_config, get_device_status, set_time_of_use_plan, set_battery_mode)"
+            )),
+        }
+    }
 }
 
 fn to_json(v: &Value) -> ToolResult {
@@ -778,6 +806,18 @@ mod tests {
         assert!(build_battery_cmd(&d, BatteryMode::Backup, None, Some(50)).is_err());
         assert!(build_battery_cmd(&json!({"mod_r": 2}), BatteryMode::Backup, None, None).is_err());
         assert_eq!(shape_battery_detail(&d)["mode"], "self_consumption");
+    }
+
+    #[tokio::test]
+    async fn call_refuses_unknown_and_disabled_tools() {
+        // Neither answer needs the network: the dispatch decides before any request.
+        let server = SolplanetServer::new(Client::new(crate::config::Config::default()).unwrap());
+        let e = server.call("nope", "{}").await.unwrap_err();
+        assert!(e.contains("unknown tool 'nope'"), "{e}");
+        let e = server.call("set_battery_mode", "{}").await.unwrap_err();
+        assert!(e.contains("not enabled"), "{e}");
+        let e = server.call("get_history", "{").await.unwrap_err();
+        assert!(e.starts_with("arguments:"), "{e}");
     }
 
     #[test]

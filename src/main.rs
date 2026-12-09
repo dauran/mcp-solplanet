@@ -1,14 +1,7 @@
 //! mcp-solplanet: a small local MCP server (stdio) for the Solplanet Cloud API.
 
-mod client;
-mod config;
-mod schedule;
-mod server;
-mod util;
-
+use mcp_solplanet::{client::Client, config::Config, server::SolplanetServer};
 use rmcp::{ServiceExt, transport::stdio};
-
-use crate::{client::Client, config::Config, server::SolplanetServer};
 
 const HELP: &str = concat!(
     "mcp-solplanet ",
@@ -27,8 +20,9 @@ Environment:\n\
   SOLPLANET_BASE_URL          API base (default: https://cloud.solplanet.net/api)\n\
   SOLPLANET_TIMEOUT_SECS      HTTP timeout (default: 20)\n\n\
 Options:\n\
-  --check    log in, discover the plant and print a realtime snapshot, then exit\n\
-  --version  print version\n"
+  --check              log in, discover the plant and print a realtime snapshot, then exit\n\
+  --tool <name> [json]  run one tool and print what an MCP client would get\n\
+  --version            print version\n"
 );
 
 fn main() {
@@ -62,7 +56,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if arg.as_deref() == Some("--check") {
             return check(&client).await;
         }
-        let service = SolplanetServer::new(client).serve(stdio()).await?;
+        let server = SolplanetServer::new(client);
+        if arg.as_deref() == Some("--tool") {
+            let name = std::env::args().nth(2).ok_or("--tool needs a tool name")?;
+            let arguments = std::env::args().nth(3).unwrap_or_else(|| "{}".to_owned());
+            println!("{}", server.call(&name, &arguments).await?);
+            return Ok(());
+        }
+        let service = server.serve(stdio()).await?;
         service.waiting().await?;
         Ok(())
     })
