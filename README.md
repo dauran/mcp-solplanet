@@ -97,7 +97,7 @@ Use an absolute path (no `~`). Add `"SOLPLANET_ALLOW_WRITE": "1"` to enable the 
 | `get_today_summary` | Today's production and consumption split, self-consumption / self-sufficiency rates (day, month, year, total), savings, buy/sell prices, weather |
 | `get_history` | `daily` (hourly kWh by default, or raw 10-min kW) incl. battery charge/discharge and SOC; `week` / `month` (kWh per day); `year` (per month); `total` (per year). Optional `series` filter |
 | `get_battery_config` | Battery work mode, charge/discharge SOC limits, the stored time-of-use plan of each weekday, custom-mode slots (decoded) |
-| `get_device_status` | Inverter detail (MPPT strings, phases, battery voltage/current/SOH), battery modules, active alarms |
+| `get_device_status` | Inverter detail (MPPT strings, phases, battery voltage/current/SOH), its latest internal temperature, battery modules, active alarms |
 | `set_time_of_use_plan` ✍️ | Programs the TOU plan for given weekdays (e.g. grid charging during off-peak hours up to a target SOC) |
 | `set_battery_mode` ✍️ | Switches the work mode (`self_consumption`, `backup`, `custom`, `time_of_use`, `off_grid`) and/or the SOC limits |
 
