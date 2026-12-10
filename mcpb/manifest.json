@@ -3,7 +3,7 @@
   "manifest_version": "0.3",
   "name": "mcp-solplanet",
   "display_name": "Solplanet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Solplanet solar installation: PV, house load, battery and grid flows, history, battery schedule.",
   "long_description": "Local MCP server for the Solplanet Cloud API (cloud.solplanet.net). Reads realtime power flows, daily/weekly/monthly history, battery configuration and alarms. Optional, opt-in tools program the battery mode and time-of-use plan, with dry-run by default.",
   "author": {
@@ -32,7 +32,7 @@
   "tools": [
     { "name": "get_realtime", "description": "Current PV, load, battery and grid power (W) and battery SOC" },
     { "name": "get_today_summary", "description": "Today's production, consumption split, self-consumption rates, savings, weather" },
-    { "name": "get_history", "description": "Daily (hourly kWh), weekly, monthly, yearly and total energy history" },
+    { "name": "get_history", "description": "Daily (hourly kWh), weekly, monthly, yearly and total energy history, with PV (DC) and AC totals" },
     { "name": "get_battery_config", "description": "Battery work mode, SOC limits, time-of-use plans and custom-mode slots" },
     { "name": "get_device_status", "description": "Inverter and battery hardware status, active alarms" },
     { "name": "set_time_of_use_plan", "description": "Program the time-of-use plan of given weekdays (opt-in, dry-run by default)" },
