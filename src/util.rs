@@ -100,20 +100,37 @@ pub struct Date {
     pub day: u32,
 }
 
-impl Date {
-    /// Today in the process' local time zone (honours `TZ`).
-    pub fn today_local() -> Self {
+/// The current local date and time of day, in the process' time zone (honours `TZ`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalNow {
+    pub today: Date,
+    /// Minutes since local midnight.
+    pub minutes: u32,
+}
+
+impl LocalNow {
+    pub fn get() -> Self {
         // SAFETY: localtime_r only writes into the tm struct we own.
         unsafe {
             let now = libc::time(std::ptr::null_mut());
             let mut tm: libc::tm = std::mem::zeroed();
             libc::localtime_r(&now, &mut tm);
-            Date {
-                year: i64::from(tm.tm_year) + 1900,
-                month: (tm.tm_mon + 1) as u32,
-                day: tm.tm_mday as u32,
+            LocalNow {
+                today: Date {
+                    year: i64::from(tm.tm_year) + 1900,
+                    month: (tm.tm_mon + 1) as u32,
+                    day: tm.tm_mday as u32,
+                },
+                minutes: (tm.tm_hour * 60 + tm.tm_min) as u32,
             }
         }
+    }
+}
+
+impl Date {
+    /// Today in the process' local time zone (honours `TZ`).
+    pub fn today_local() -> Self {
+        LocalNow::get().today
     }
 
     /// Parse `YYYY-MM-DD`.

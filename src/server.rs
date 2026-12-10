@@ -18,7 +18,7 @@ use crate::client::{ApiError, Client};
 use crate::schedule::{
     self, BatteryMode, CHARGE_MAX_RANGE, DAYS, DISCHARGE_MAX_RANGE, Limits, PlanPriority, PlanSlot,
 };
-use crate::util::{Date, compact, num, round, watts_field};
+use crate::util::{Date, LocalNow, compact, num, round, watts_field};
 
 type ToolResult = Result<String, String>;
 type Params = Vec<(&'static str, String)>;
@@ -132,9 +132,10 @@ pub struct HistoryParams {
     /// Only for period=daily.
     #[serde(default)]
     pub resolution: Resolution,
-    /// Restrict to these series, e.g. ["consumption","supplied","soc"]. Available: ac, dc,
-    /// consumption, supplied (grid import), feedIn (grid export), acFeedIn, selfConsumption,
-    /// batteryCharge, batteryDischarge, soc (the last five only for daily). Default: all.
+    /// Restrict to these series, e.g. ["consumption","supplied","soc"]. Available: dc (PV),
+    /// ac (inverter AC output), consumption, supplied (grid import), feedIn (grid export),
+    /// acFeedIn, selfConsumption, batteryCharge, batteryDischarge, soc (the last five only for
+    /// daily). Default: all. totals_kwh is always complete.
     #[serde(default)]
     pub series: Option<Vec<String>>,
 }
@@ -216,9 +217,16 @@ impl SolplanetServer {
         to_json(&shape_summary(&r))
     }
 
-    /// Production / consumption history. daily: per-hour kWh (or raw 10-min kW) incl. battery
-    /// charge/discharge and SOC; week/month: kWh per day; year: kWh per month; total: kWh per
-    /// year. Also returns the period totals. Ideal to build a consumption profile.
+    /// Production / consumption history. daily: hourly kWh (default; x "09:00" = 09:00–10:00)
+    /// or raw 10-min average power in kW (x "09:00" = 09:00–09:10, mean of the 5-min samples
+    /// received in that slot), incl. battery charge/discharge and SOC; week/month: kWh per day;
+    /// year: kWh per month; total: kWh per year. Series: dc = PV (DC) output, ac = inverter AC
+    /// output, supplied = grid import, feedIn = grid export. totals_kwh comes from the energy
+    /// counters: production.dc = PV (DC) energy, production.ac = AC output (= self_consumed +
+    /// exported), battery_net = charged - discharged (> 0 = stored); summing the 10-min series
+    /// can differ from them by a few %, more on cloudy days. Today: the current 10-min slot is
+    /// partial and later slots are null; week/month/year only hold days that are over (today
+    /// is null). Read `notes` when present.
     #[tool(annotations(
         title = "Energy history",
         read_only_hint = true,
@@ -226,21 +234,31 @@ impl SolplanetServer {
     ))]
     async fn get_history(&self, Parameters(p): Parameters<HistoryParams>) -> ToolResult {
         let s = self.client.station().await.map_err(err)?;
+        let now = LocalNow::get();
         let day = match p.date.as_deref() {
             Some(d) => {
                 Date::parse(d).ok_or_else(|| format!("invalid date '{d}', expected YYYY-MM-DD"))?
             }
-            None => Date::today_local(),
+            None => now.today,
         };
-        let (path, date) = match p.period {
-            Period::Daily => ("daily", day.to_string()),
+        let first_of = |month: u32| Date {
+            year: day.year,
+            month,
+            day: 1,
+        };
+        let (path, date, first) = match p.period {
+            Period::Daily => ("daily", day.to_string(), day),
             Period::Week => {
                 let (mon, sun) = day.week_bounds();
-                ("week", format!("{mon},{sun}"))
+                ("week", format!("{mon},{sun}"), mon)
             }
-            Period::Month => ("month", format!("{:04}-{:02}", day.year, day.month)),
-            Period::Year => ("year", format!("{:04}", day.year)),
-            Period::Total => ("total", format!("{day}T00:00:00")),
+            Period::Month => (
+                "month",
+                format!("{:04}-{:02}", day.year, day.month),
+                first_of(day.month),
+            ),
+            Period::Year => ("year", format!("{:04}", day.year), first_of(1)),
+            Period::Total => ("total", format!("{day}T00:00:00"), day),
         };
         let raw = self
             .client
@@ -254,12 +272,26 @@ impl SolplanetServer {
             )
             .await
             .map_err(err)?;
+        let dc = match p.period {
+            Period::Daily => match self.daily_dc_counter(&s.plant_id, day, now.today).await {
+                Ok(Some(kwh)) => DcSource::Counter(kwh),
+                Ok(None) => DcSource::Missing("no counter for this day".to_owned()),
+                Err(e) => DcSource::Missing(e.to_string()),
+            },
+            _ => DcSource::Series,
+        };
+        let window = Window {
+            period: p.period,
+            date: &date,
+            first,
+            now,
+        };
         to_json(&shape_history(
             &raw,
-            p.period,
-            &date,
+            window,
             p.resolution,
             p.series.as_deref(),
+            &dc,
         ))
     }
 
@@ -477,6 +509,47 @@ impl SolplanetServer {
 }
 
 impl SolplanetServer {
+    /// The inverter's DC (PV) energy counter for one day, the "DC" production of the web app.
+    /// The daily chart does not carry it (its `productionData.dc` is the AC output): read it
+    /// from `detail/international` for today, from the month chart for a past day.
+    async fn daily_dc_counter(
+        &self,
+        plant_id: &str,
+        day: Date,
+        today: Date,
+    ) -> Result<Option<f64>, ApiError> {
+        if day == today {
+            let r = self
+                .client
+                .get(
+                    "/plant/detail/international",
+                    &[("id", plant_id.to_owned())],
+                )
+                .await?;
+            let detail = r.get("detail").unwrap_or(&r);
+            return Ok(detail.pointer("/dailyProduction/dc").and_then(num));
+        }
+        if day.to_days() > today.to_days() {
+            return Ok(None);
+        }
+        let month = self
+            .client
+            .get(
+                "/chart/production/international/month",
+                &[
+                    ("plantId", plant_id.to_owned()),
+                    ("isno", String::new()),
+                    ("date", format!("{:04}-{:02}", day.year, day.month)),
+                ],
+            )
+            .await?;
+        Ok(month
+            .pointer("/data/dc")
+            .and_then(Value::as_array)
+            .and_then(|days| days.get(day.day as usize - 1))
+            .and_then(num))
+    }
+
     async fn battery_detail(&self) -> Result<Value, ApiError> {
         let s = self.client.station().await?;
         self.client
@@ -563,22 +636,6 @@ fn series_values(v: &Value) -> Vec<Option<f64>> {
         .unwrap_or_default()
 }
 
-fn totals(v: Option<&Value>) -> Value {
-    match v.and_then(Value::as_object) {
-        Some(o) => Value::Object(
-            o.iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        num(v).map_or(Value::Null, |x| json!(round(x, 2))),
-                    )
-                })
-                .collect(),
-        ),
-        None => Value::Null,
-    }
-}
-
 /// The last point of the `temperature` curve of `/chart/hyperbola`:
 /// `{"temperature": {"x": ["00:05", …], "y": [[21.5, …]]}}`, with its time of day.
 fn latest_temperature(curves: &Value) -> Option<(String, f64)> {
@@ -591,13 +648,99 @@ fn latest_temperature(curves: &Value) -> Option<(String, f64)> {
         .find_map(|(at, value)| Some((at.as_str()?.to_owned(), num(value)?)))
 }
 
+/// Where the DC (PV) energy total of a `get_history` answer comes from.
+#[derive(Debug, Clone, PartialEq)]
+enum DcSource {
+    /// The inverter's DC energy counter for the day (`period=daily`).
+    Counter(f64),
+    /// The counter could not be read: estimate it from the 10-minute samples.
+    Missing(String),
+    /// Week, month, year and total: the `dc` series is already made of daily counters.
+    Series,
+}
+
+/// Is a point of a `get_history` series a measurement, the slot in progress, or padding
+/// for a slot that has not happened (or not been consolidated) yet?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Done,
+    Partial,
+    NotYet,
+}
+
+/// Solplanet pads what it has not got yet with `0.0`: the 10-minute slots after now in
+/// `daily`, and today and the days after it in `week` / `month` (their values are only
+/// consolidated once the day is over). Tell those slots from real zeros.
+fn slot(period: Period, first: Date, label: &str, i: usize, now: LocalNow) -> Slot {
+    let today = now.today.to_days();
+    match period {
+        Period::Daily => {
+            let day = first.to_days();
+            if day < today {
+                return Slot::Done;
+            }
+            if day > today {
+                return Slot::NotYet;
+            }
+            let start = label
+                .split_once(':')
+                .and_then(|(h, m)| Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?))
+                .unwrap_or(i as u32 * 10);
+            if start + 10 <= now.minutes {
+                Slot::Done
+            } else if start <= now.minutes {
+                Slot::Partial
+            } else {
+                Slot::NotYet
+            }
+        }
+        Period::Week | Period::Month => {
+            let day = first.to_days() + i as i64;
+            if day < today {
+                Slot::Done
+            } else {
+                Slot::NotYet
+            }
+        }
+        Period::Year => {
+            let month = i as u32 + 1;
+            match (first.year.cmp(&now.today.year), month.cmp(&now.today.month)) {
+                (std::cmp::Ordering::Less, _) => Slot::Done,
+                (std::cmp::Ordering::Greater, _) => Slot::NotYet,
+                (_, std::cmp::Ordering::Less) => Slot::Done,
+                (_, std::cmp::Ordering::Equal) => Slot::Partial,
+                (_, std::cmp::Ordering::Greater) => Slot::NotYet,
+            }
+        }
+        Period::Total => Slot::Done,
+    }
+}
+
+/// The period a `get_history` answer covers, and when it is asked.
+#[derive(Debug, Clone, Copy)]
+struct Window<'a> {
+    period: Period,
+    /// The `date` sent to the API, echoed in the answer.
+    date: &'a str,
+    /// The first day the period covers: the day itself for `daily`, the Monday for `week`,
+    /// the 1st of the month for `month`, the 1st of January for `year`.
+    first: Date,
+    now: LocalNow,
+}
+
 fn shape_history(
     raw: &Value,
-    period: Period,
-    date: &str,
+    w: Window,
     resolution: Resolution,
     only: Option<&[String]>,
+    dc: &DcSource,
 ) -> Value {
+    let Window {
+        period,
+        date,
+        first,
+        now,
+    } = w;
     let x: Vec<String> = raw
         .get("x")
         .and_then(Value::as_array)
@@ -607,25 +750,84 @@ fn shape_history(
                 .collect()
         })
         .unwrap_or_default();
+    let slots: Vec<Slot> = (0..x.len())
+        .map(|i| slot(period, first, &x[i], i, now))
+        .collect();
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(i) = slots.iter().position(|s| *s == Slot::Partial) {
+        notes.push(match period {
+            Period::Daily => format!("the {} slot is in progress: its value is partial", x[i]),
+            _ => format!(
+                "{} is in progress: it only counts the days before today",
+                x[i]
+            ),
+        });
+    }
+    if period != Period::Daily && slots.contains(&Slot::NotYet) {
+        notes.push(
+            "today and later days are null: Solplanet adds a day to week/month/year once it \
+             is over (period=daily or get_today_summary has today)"
+                .to_owned(),
+        );
+    }
+
+    // Every series, with the padding turned into nulls.
+    let data: Vec<(String, Vec<Option<f64>>)> = raw
+        .get("data")
+        .and_then(Value::as_object)
+        .map(|data| {
+            data.iter()
+                .map(|(name, values)| {
+                    let vals = series_values(values)
+                        .into_iter()
+                        .zip(slots.iter().chain(std::iter::repeat(&Slot::Done)))
+                        .map(|(v, s)| if *s == Slot::NotYet { None } else { v })
+                        .collect();
+                    (name.clone(), vals)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // DC energy: the counter for a day, the sum of the daily counters otherwise.
+    let dc_series = data.iter().find(|(n, _)| n == "dc").map(|(_, v)| v);
+    let dc_sum = dc_series.map(|v| v.iter().flatten().sum::<f64>());
+    let dc_kwh = match (period, dc) {
+        (Period::Daily, DcSource::Counter(c)) if *c > 0.0 || dc_sum.unwrap_or(0.0) < 0.5 => {
+            Some(*c)
+        }
+        (Period::Daily, DcSource::Counter(_)) => {
+            notes.push(
+                "production.dc estimated from the 10-minute power samples (the counter reads 0)"
+                    .to_owned(),
+            );
+            dc_sum.map(|s| s / 6.0)
+        }
+        (Period::Daily, DcSource::Missing(why)) => {
+            notes.push(format!(
+                "production.dc estimated from the 10-minute power samples (counter unavailable: {why})"
+            ));
+            dc_sum.map(|s| s / 6.0)
+        }
+        _ => dc_sum,
+    };
+
     let hourly = period == Period::Daily && resolution == Resolution::Hour;
     let mut series = Map::new();
-    if let Some(data) = raw.get("data").and_then(Value::as_object) {
-        for (name, values) in data {
-            if only.is_some_and(|o| !o.iter().any(|s| s.eq_ignore_ascii_case(name))) {
-                continue;
-            }
-            let vals = series_values(values);
-            let vals = if hourly {
-                to_hourly(&x, &vals, name == "soc")
-            } else {
-                vals
-            };
-            let vals: Vec<Value> = vals
-                .into_iter()
-                .map(|v| v.map_or(Value::Null, |x| json!(round(x, 2))))
-                .collect();
-            series.insert(name.clone(), Value::Array(vals));
+    for (name, vals) in data {
+        if only.is_some_and(|o| !o.iter().any(|s| s.eq_ignore_ascii_case(&name))) {
+            continue;
         }
+        let vals = if hourly {
+            to_hourly(&x, &vals, name == "soc")
+        } else {
+            vals
+        };
+        let vals: Vec<Value> = vals
+            .into_iter()
+            .map(|v| v.map_or(Value::Null, |x| json!(round(x, 2))))
+            .collect();
+        series.insert(name, Value::Array(vals));
     }
     let (x, unit) = if hourly {
         (
@@ -645,17 +847,39 @@ fn shape_history(
         };
         (x, unit)
     };
-    json!({
+
+    let total = |obj: &str, key: &str| {
+        raw.get(obj)
+            .and_then(|o| o.get(key))
+            .and_then(num)
+            .map(|v| round(v, 2))
+    };
+    let mut out = json!({
         "period": period_name(period),
         "date": date,
         "unit": unit,
         "totals_kwh": compact(json!({
-            "production": totals(raw.get("productionData")),
-            "consumption": totals(raw.get("consumptionData")),
+            "production": {
+                // Solplanet names it `dc`, but it is the AC output: self_consumed + exported.
+                "ac": total("productionData", "dc"),
+                "dc": dc_kwh.map(|v| round(v, 2)),
+                "self_consumed": total("productionData", "selfConsumption"),
+                "exported": total("productionData", "gridFeedIn"),
+                "battery_net": total("productionData", "battery"),
+            },
+            "consumption": {
+                "total": total("consumptionData", "consumption"),
+                "from_production": total("consumptionData", "selfConsumption"),
+                "imported": total("consumptionData", "gridSupplied"),
+            },
         }), &[]),
         "x": x,
         "series": series,
-    })
+    });
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
+    }
+    out
 }
 
 fn period_name(p: Period) -> &'static str {
@@ -668,7 +892,9 @@ fn period_name(p: Period) -> &'static str {
     }
 }
 
-/// Fold 10-minute kW points into 24 hourly kWh values (mean power × 1 h).
+/// Fold 10-minute kW points into 24 hourly kWh values: the point "09:00" covers
+/// 09:00–09:10, so the hour "09:00" is 09:00–10:00, worth the sum of its points / 6.
+/// An hour with no point is null; the hour in progress only counts what is measured so far.
 /// For SOC, keep the last known value of each hour instead.
 fn to_hourly(x: &[String], vals: &[Option<f64>], last: bool) -> Vec<Option<f64>> {
     let mut buckets: Vec<Vec<f64>> = vec![Vec::new(); 24];
@@ -687,7 +913,7 @@ fn to_hourly(x: &[String], vals: &[Option<f64>], last: bool) -> Vec<Option<f64>>
         .map(|b| match (b.is_empty(), last) {
             (true, _) => None,
             (false, true) => b.last().copied(),
-            (false, false) => Some(b.iter().sum::<f64>() / b.len() as f64),
+            (false, false) => Some(b.iter().sum::<f64>() / 6.0),
         })
         .collect()
 }
@@ -798,33 +1024,214 @@ mod tests {
         assert_eq!(r["soc_pct"], 11.0);
     }
 
-    #[test]
-    fn daily_history_folds_to_hours() {
-        let x: Vec<String> = (0..144)
+    fn d(s: &str) -> Date {
+        Date::parse(s).unwrap()
+    }
+
+    fn at(today: &str, hh: u32, mm: u32) -> LocalNow {
+        LocalNow {
+            today: d(today),
+            minutes: hh * 60 + mm,
+        }
+    }
+
+    fn window<'a>(period: Period, date: &'a str, first: &str, now: LocalNow) -> Window<'a> {
+        Window {
+            period,
+            date,
+            first: d(first),
+            now,
+        }
+    }
+
+    /// A made-up day: 144 ten-minute points, `f(i)` for point i, as the API sends them (strings).
+    fn day_points(f: impl Fn(usize) -> f64) -> Vec<Value> {
+        (0..144).map(|i| json!(f(i).to_string())).collect()
+    }
+
+    fn day_x() -> Vec<String> {
+        (0..144)
             .map(|i| format!("{:02}:{:02}", i / 6, (i % 6) * 10))
-            .collect();
-        let cons: Vec<Value> = (0..144)
-            .map(|i| json!(if i < 6 { "2" } else { "1" }))
-            .collect();
-        let soc: Vec<Value> = (0..144).map(|i| json!(i.to_string())).collect();
+            .collect()
+    }
+
+    /// Invented totals, consistent like the real ones: ac = self-consumed + exported.
+    fn totals() -> (Value, Value) {
+        (
+            json!({"dc": 40.0, "selfConsumption": 30.0, "gridFeedIn": 10.0, "battery": 2.5}),
+            json!({"consumption": 50.0, "selfConsumption": 30.0, "gridSupplied": 20.0}),
+        )
+    }
+
+    #[test]
+    fn daily_history_folds_to_hours_and_names_the_totals() {
+        let (production, consumption) = totals();
         let raw = json!({
-            "x": x, "unit": "kW",
-            "productionData": {"dc": "50.6"},
-            "consumptionData": {"consumption": 41.74},
-            "data": {"consumption": cons, "soc": soc, "ac": vec![json!(""); 144]}
+            "x": day_x(), "unit": "kW",
+            "productionData": production, "consumptionData": consumption,
+            "data": {
+                "consumption": day_points(|i| if i < 6 { 2.0 } else { 1.0 }),
+                "soc": day_points(|i| i as f64),
+                "dc": day_points(|i| if (60..66).contains(&i) { 6.0 } else { 0.0 }),
+                "ac": vec![json!(""); 144],
+            }
         });
-        let h = shape_history(&raw, Period::Daily, "2026-11-28", Resolution::Hour, None);
+        let now = at("2026-06-20", 12, 0);
+        let w = window(Period::Daily, "2026-06-10", "2026-06-10", now);
+        let h = shape_history(&raw, w, Resolution::Hour, None, &DcSource::Counter(6.3));
         assert_eq!(h["x"].as_array().unwrap().len(), 24);
+        // Hour "00:00" = 00:00–01:00: six points at 2 kW = 2 kWh.
         assert_eq!(h["series"]["consumption"][0], 2.0);
         assert_eq!(h["series"]["consumption"][1], 1.0);
+        assert_eq!(h["series"]["dc"][10], 6.0);
         assert_eq!(h["series"]["soc"][0], 5.0);
         assert_eq!(h["series"]["ac"][0], Value::Null);
-        assert_eq!(h["totals_kwh"]["production"]["dc"], 50.6);
+        assert_eq!(
+            h["totals_kwh"],
+            json!({
+                "production": {"ac": 40.0, "dc": 6.3, "self_consumed": 30.0, "exported": 10.0, "battery_net": 2.5},
+                "consumption": {"total": 50.0, "from_production": 30.0, "imported": 20.0},
+            })
+        );
+        assert!(h.get("notes").is_none());
 
         let only = vec!["soc".to_owned()];
-        let f = shape_history(&raw, Period::Daily, "d", Resolution::Raw, Some(&only));
+        let f = shape_history(
+            &raw,
+            w,
+            Resolution::Raw,
+            Some(&only),
+            &DcSource::Counter(6.3),
+        );
         assert_eq!(f["series"].as_object().unwrap().len(), 1);
         assert_eq!(f["series"]["soc"].as_array().unwrap().len(), 144);
+        assert_eq!(
+            f["totals_kwh"]["production"]["dc"], 6.3,
+            "totals ignore the filter"
+        );
+    }
+
+    #[test]
+    fn today_keeps_the_slot_in_progress_and_nulls_the_padding() {
+        let raw = json!({
+            "x": day_x(),
+            "data": {
+                "consumption": day_points(|i| if i <= 123 { 3.0 } else { 0.0 }),
+                "soc": day_points(|i| if i <= 123 { 40.0 } else { 0.0 }),
+            }
+        });
+        // 20:33: the "20:30" slot (index 123) is in progress, "20:40" onwards is padding.
+        let now = at("2026-06-10", 20, 33);
+        let w = window(Period::Daily, "2026-06-10", "2026-06-10", now);
+        let dc = DcSource::Counter(0.0);
+        let r = shape_history(&raw, w, Resolution::Raw, None, &dc);
+        assert_eq!(r["series"]["consumption"][123], 3.0);
+        assert_eq!(r["series"]["consumption"][124], Value::Null);
+        assert_eq!(r["series"]["soc"][143], Value::Null);
+        assert_eq!(
+            r["notes"][0],
+            "the 20:30 slot is in progress: its value is partial"
+        );
+
+        let h = shape_history(&raw, w, Resolution::Hour, None, &dc);
+        // Hour 20: four points measured (20:00..20:30) = 2 kWh so far, not 3 kWh nor 1.5.
+        assert_eq!(h["series"]["consumption"][20], 2.0);
+        assert_eq!(h["series"]["consumption"][21], Value::Null);
+        assert_eq!(h["series"]["soc"][20], 40.0);
+        assert_eq!(h["series"]["soc"][23], Value::Null);
+    }
+
+    #[test]
+    fn a_missing_or_empty_dc_counter_falls_back_on_the_samples() {
+        let raw = json!({
+            "x": day_x(),
+            "data": {"dc": day_points(|i| if (60..72).contains(&i) { 3.0 } else { 0.0 })},
+        });
+        let now = at("2026-06-20", 12, 0);
+        let w = window(Period::Daily, "2026-06-10", "2026-06-10", now);
+        let missing = DcSource::Missing("timeout".to_owned());
+        let r = shape_history(&raw, w, Resolution::Hour, None, &missing);
+        assert_eq!(r["totals_kwh"]["production"]["dc"], 6.0);
+        assert!(
+            r["notes"][0]
+                .as_str()
+                .unwrap()
+                .contains("counter unavailable: timeout")
+        );
+        let zero = shape_history(&raw, w, Resolution::Hour, None, &DcSource::Counter(0.0));
+        assert_eq!(zero["totals_kwh"]["production"]["dc"], 6.0);
+        assert!(
+            zero["notes"][0]
+                .as_str()
+                .unwrap()
+                .contains("counter reads 0")
+        );
+        // A dark day: a zero counter is a real zero.
+        let dark = json!({"x": day_x(), "data": {"dc": day_points(|_| 0.0)}});
+        let r = shape_history(&dark, w, Resolution::Hour, None, &DcSource::Counter(0.0));
+        assert_eq!(r["totals_kwh"]["production"]["dc"], 0.0);
+        assert!(r.get("notes").is_none());
+    }
+
+    #[test]
+    fn month_nulls_today_and_later_and_sums_the_dc_counters() {
+        let (production, consumption) = totals();
+        let days = |vals: &[f64]| {
+            (0..30)
+                .map(|i| json!(vals.get(i).copied().unwrap_or(0.0).to_string()))
+                .collect::<Vec<_>>()
+        };
+        let raw = json!({
+            "x": (1..=30).map(|n| format!("{n:02}")).collect::<Vec<_>>(),
+            "productionData": production, "consumptionData": consumption,
+            "data": {"dc": days(&[12.5, 20.0, 7.5]), "ac": days(&[10.0, 18.0, 6.0])},
+        });
+        // Asked on the 3rd: the 1st and 2nd are over, the 3rd is still padded with 0.
+        let now = at("2026-06-03", 20, 0);
+        let w = window(Period::Month, "2026-06", "2026-06-01", now);
+        let r = shape_history(&raw, w, Resolution::Hour, None, &DcSource::Series);
+        assert_eq!(r["series"]["dc"][1], 20.0);
+        assert_eq!(r["series"]["dc"][2], Value::Null);
+        assert_eq!(r["series"]["ac"][29], Value::Null);
+        assert_eq!(r["totals_kwh"]["production"]["dc"], 32.5);
+        assert_eq!(r["totals_kwh"]["production"]["ac"], 40.0);
+        assert!(
+            r["notes"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("today and later days are null")
+        );
+
+        // A past month is left alone, zeros included.
+        let past = window(
+            Period::Month,
+            "2026-06",
+            "2026-06-01",
+            at("2026-08-01", 9, 0),
+        );
+        let r = shape_history(&raw, past, Resolution::Hour, None, &DcSource::Series);
+        assert_eq!(r["series"]["dc"][29], 0.0);
+        assert!(r.get("notes").is_none());
+    }
+
+    #[test]
+    fn slots_of_a_week_and_a_year() {
+        let now = at("2026-06-10", 9, 0); // a Wednesday
+        let mon = d("2026-06-08");
+        let week: Vec<Slot> = (0..7)
+            .map(|i| slot(Period::Week, mon, "", i, now))
+            .collect();
+        assert_eq!(week[1], Slot::Done);
+        assert_eq!(week[2], Slot::NotYet);
+        let jan = d("2026-01-01");
+        assert_eq!(slot(Period::Year, jan, "5", 4, now), Slot::Done);
+        assert_eq!(slot(Period::Year, jan, "6", 5, now), Slot::Partial);
+        assert_eq!(slot(Period::Year, jan, "7", 6, now), Slot::NotYet);
+        assert_eq!(
+            slot(Period::Year, d("2025-01-01"), "12", 11, now),
+            Slot::Done
+        );
+        assert_eq!(slot(Period::Total, jan, "2026", 0, now), Slot::Done);
     }
 
     #[test]
