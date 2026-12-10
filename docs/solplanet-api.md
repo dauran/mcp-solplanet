@@ -93,6 +93,16 @@ An empty `isno` means the whole station.
 
 `storage/detail/v2.timeStr` can lag several hours behind `plantDetailFlow`. For realtime data, use the latter.
 
+Since 2026-12-10 `storage/detail/v2` and `/equip/invdetail/v2?isno={isno}` answer `null` on the reference inverter, with the very parameters the web app sends: do not rely on them. A wrong parameter name (`plantId` in place of `id`) is turned away with an authentication error, not a 400.
+
+### Inverter curves
+
+✅ `GET /chart/hyperbola?isno={isno}&id={id}&date={ms}` (2026-12-10): the curves of the inverter's detail page for the day of `date` (a Unix timestamp in milliseconds), one point about every 5 minutes. Keys: `vpv`, `ipv`, `pdc`, `vac`, `iac`, `pac`, `fac`, `soc`, `str` and `temperature`, the inverter's internal temperature. It is the only place where that temperature shows.
+
+```json
+{"temperature": {"unit": "°C", "x": ["00:05", "00:10"], "y": [[21.5, 21.6]]}}
+```
+
 ## Remote control (`tbremotecmd`)
 
 ```

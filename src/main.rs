@@ -1,6 +1,6 @@
 //! mcp-solplanet: a small local MCP server (stdio) for the Solplanet Cloud API.
 
-use mcp_solplanet::{client::Client, config::Config, server::SolplanetServer};
+use mcp_solplanet::{client::Client, config::Config, server::SolplanetServer, util::compact};
 use rmcp::{ServiceExt, transport::stdio};
 
 const HELP: &str = concat!(
@@ -22,6 +22,8 @@ Environment:\n\
 Options:\n\
   --check              log in, discover the plant and print a realtime snapshot, then exit\n\
   --tool <name> [json]  run one tool and print what an MCP client would get\n\
+  --call <path> [k=v…]  one raw GET, to explore the API ({plant}, {isno}, {psno} in a\n\
+                       value stand for the discovered station); never a write\n\
   --version            print version\n"
 );
 
@@ -56,6 +58,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if arg.as_deref() == Some("--check") {
             return check(&client).await;
         }
+        if arg.as_deref() == Some("--call") {
+            return call(&client).await;
+        }
         let server = SolplanetServer::new(client);
         if arg.as_deref() == Some("--tool") {
             let name = std::env::args().nth(2).ok_or("--tool needs a tool name")?;
@@ -84,4 +89,75 @@ async fn check(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!("{flow}");
     Ok(())
+}
+
+/// Path fragments of the endpoints that change something: `--call` refuses them, even
+/// though it only ever sends a `GET`.
+const WRITES: &[&str] = &[
+    "/remote/", "set", "save", "update", "delete", "create", "cancel", "share", "add", "upload",
+    "recalc",
+];
+
+/// Keys that never leave the process, whatever the endpoint.
+const SECRETS: &[&str] = &["portkey", "apitoken", "token", "password"];
+
+fn is_write(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    WRITES.iter().any(|w| path.contains(w))
+}
+
+/// `--call <path> [key=value…]`: one raw `GET`, to see what an endpoint really answers
+/// before a tool is built on it.
+async fn call(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(2);
+    let path = args
+        .next()
+        .ok_or("--call needs a path, e.g. /plant/invList")?;
+    if !path.starts_with('/') {
+        return Err("the path starts with '/', e.g. /plant/invList".into());
+    }
+    if is_write(&path) {
+        return Err(format!("{path} looks like a write: --call only reads").into());
+    }
+    let s = client.station().await?;
+    let mut params: Vec<(&str, String)> = Vec::new();
+    let pairs: Vec<String> = args.collect();
+    for pair in &pairs {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("'{pair}': parameters are key=value"))?;
+        let value = value
+            .replace("{plant}", &s.plant_id)
+            .replace("{isno}", &s.isno)
+            .replace("{psno}", &s.psno);
+        params.push((key, value));
+    }
+    let answer = client.get(&path, &params).await?;
+    println!("{}", compact(answer, SECRETS));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_write;
+
+    #[test]
+    fn call_refuses_what_looks_like_a_write() {
+        for path in [
+            "/tbremotecmd/remote/setbattery",
+            "/plant/setHighFlush",
+            "/plant/peakValleyPriceSave",
+            "/plant/delete",
+            "/plant/reCalcInverter",
+        ] {
+            assert!(is_write(path), "{path}");
+        }
+        for path in [
+            "/plant/invList",
+            "/plant/storage/detail/v2",
+            "/tbremotecmd/remoteRead/getchargeplan",
+        ] {
+            assert!(!is_write(path), "{path}");
+        }
+    }
 }

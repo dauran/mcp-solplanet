@@ -2,6 +2,7 @@
 //! shaped for an LLM rather than mirroring the raw endpoints.
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rmcp::{
     ServerHandler,
@@ -303,7 +304,7 @@ impl SolplanetServer {
     }
 
     /// Hardware status: inverter (per-MPPT PV strings, per-phase output, battery voltage /
-    /// current / SOH), battery modules and active alarms.
+    /// current / SOH), its latest internal temperature, battery modules and active alarms.
     #[tool(annotations(
         title = "Device status and alarms",
         read_only_hint = true,
@@ -341,6 +342,26 @@ impl SolplanetServer {
                 Err(e) => json!({ "error": e.to_string() }),
             };
             out.insert(name.into(), v);
+        }
+        // The inverter's temperature is only in the curves of its detail page. Best
+        // effort: the status is still worth having without it.
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let curves = [
+            ("isno", s.isno.clone()),
+            ("id", s.plant_id.clone()),
+            ("date", now_ms.to_string()),
+        ];
+        let latest = match self.client.get("/chart/hyperbola", &curves).await {
+            Ok(v) => latest_temperature(&v),
+            Err(_) => None,
+        };
+        if let Some((at, celsius)) = latest {
+            out.insert(
+                "inverter_temperature".into(),
+                json!({ "c": round(celsius, 1), "at": at }),
+            );
         }
         to_json(&Value::Object(out))
     }
@@ -556,6 +577,18 @@ fn totals(v: Option<&Value>) -> Value {
         ),
         None => Value::Null,
     }
+}
+
+/// The last point of the `temperature` curve of `/chart/hyperbola`:
+/// `{"temperature": {"x": ["00:05", …], "y": [[21.5, …]]}}`, with its time of day.
+fn latest_temperature(curves: &Value) -> Option<(String, f64)> {
+    let curve = curves.get("data").unwrap_or(curves).get("temperature")?;
+    let x = curve.get("x")?.as_array()?;
+    let y = curve.get("y")?.as_array()?.first()?.as_array()?;
+    x.iter()
+        .zip(y)
+        .rev()
+        .find_map(|(at, value)| Some((at.as_str()?.to_owned(), num(value)?)))
 }
 
 fn shape_history(
@@ -829,5 +862,25 @@ mod tests {
         assert_eq!(parse_days(&["all".into()]).unwrap().len(), 7);
         assert!(parse_days(&["funday".into()]).is_err());
         assert!(parse_days(&[]).is_err());
+    }
+
+    #[test]
+    fn latest_temperature_skips_the_empty_points() {
+        let curves = json!({"data": {"temperature": {
+            "unit": "°C",
+            "x": ["00:05", "00:10", "00:15"],
+            "y": [[21.5, "22.25", null]]
+        }}});
+        assert_eq!(
+            latest_temperature(&curves),
+            Some(("00:10".to_owned(), 22.25))
+        );
+        let bare = json!({"temperature": {"x": ["00:05"], "y": [[21.5]]}});
+        assert_eq!(latest_temperature(&bare), Some(("00:05".to_owned(), 21.5)));
+        assert_eq!(
+            latest_temperature(&json!({"temperature": {"x": [], "y": []}})),
+            None
+        );
+        assert_eq!(latest_temperature(&json!(null)), None);
     }
 }
