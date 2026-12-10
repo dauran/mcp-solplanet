@@ -27,13 +27,13 @@ Parameters go in the **query string**, and the password is sent in plain text (o
 
 ```json
 {
-  "pv": 310.0,   "pv_u": "W",
-  "load": 3.964, "load_u": "kW",
-  "battery": 3.634, "battery_u": "kW",
-  "grid": 20.0,  "grid_u": "W",
-  "soc": "11",   "soc_u": "%",
+  "pv": 420.0,   "pv_u": "W",
+  "load": 2.835, "load_u": "kW",
+  "battery": 2.405, "battery_u": "kW",
+  "grid": 10.0,  "grid_u": "W",
+  "soc": "35",   "soc_u": "%",
   "storageFlag": true, "meterFlag": true,
-  "lastUpdateTime": "2026-11-29 08:23:08"
+  "lastUpdateTime": "2026-06-05 08:30:00"
 }
 ```
 
@@ -146,7 +146,7 @@ Read under `result`, `storage/detail/v2` looks like a `null` success: its payloa
 ✅ `GET /chart/hyperbola?isno={isno}&id={id}&date={ms}` (2026-12-10): the curves of the inverter's detail page for the day of `date` (a Unix timestamp in milliseconds), one point about every 5 minutes. Keys: `vpv`, `ipv`, `pdc`, `vac`, `iac`, `pac`, `fac`, `soc`, `str` and `temperature`, the inverter's internal temperature. It is the only place where that temperature shows.
 
 ```json
-{"temperature": {"unit": "°C", "x": ["00:05", "00:10"], "y": [[21.5, 21.6]]}}
+{"temperature": {"unit": "°C", "x": ["00:05", "00:10"], "y": [[24.0, 24.1]]}}
 ```
 
 ## Remote control (`tbremotecmd`)

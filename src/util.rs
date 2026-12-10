@@ -215,9 +215,9 @@ mod tests {
 
     #[test]
     fn normalises_units_to_watts() {
-        let flow = json!({"pv": 310.0, "pv_u": "W", "load": 3.964, "load_u": "kW"});
-        assert_eq!(watts_field(&flow, "pv"), Some(310.0));
-        assert_eq!(watts_field(&flow, "load"), Some(3964.0));
+        let flow = json!({"pv": 420.0, "pv_u": "W", "load": 2.85, "load_u": "kW"});
+        assert_eq!(watts_field(&flow, "pv"), Some(420.0));
+        assert_eq!(watts_field(&flow, "load"), Some(2850.0));
         assert_eq!(watts_field(&flow, "missing"), None);
     }
 

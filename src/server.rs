@@ -1116,16 +1116,16 @@ mod tests {
     #[test]
     fn realtime_is_normalised() {
         let f = json!({
-            "pv": 310.0, "pv_u": "W", "load": 3.964, "load_u": "kW",
-            "battery": 3.634, "battery_u": "kW", "grid": 20.0, "grid_u": "W",
-            "soc": "11", "lastUpdateTime": "2026-11-29 08:23:08"
+            "pv": 420.0, "pv_u": "W", "load": 2.85, "load_u": "kW",
+            "battery": 2.405, "battery_u": "kW", "grid": 25.0, "grid_u": "W",
+            "soc": "35", "lastUpdateTime": "2026-06-05 08:30:00"
         });
         let r = shape_realtime(&f);
-        assert_eq!(r["load_w"], 3964.0);
-        assert_eq!(r["battery_w"], 3634.0);
+        assert_eq!(r["load_w"], 2850.0);
+        assert_eq!(r["battery_w"], 2405.0);
         assert_eq!(r["battery_state"], "discharging");
         assert_eq!(r["grid_state"], "importing");
-        assert_eq!(r["soc_pct"], 11.0);
+        assert_eq!(r["soc_pct"], 35.0);
     }
 
     #[test]
