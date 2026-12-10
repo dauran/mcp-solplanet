@@ -3,7 +3,7 @@
   "manifest_version": "0.3",
   "name": "mcp-solplanet",
   "display_name": "Solplanet",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Solplanet solar installation: PV, house load, battery and grid flows, history, battery schedule.",
   "long_description": "Local MCP server for the Solplanet Cloud API (cloud.solplanet.net). Reads realtime power flows, daily/weekly/monthly history, battery configuration and alarms. Optional, opt-in tools program the battery mode and time-of-use plan, with dry-run by default.",
   "author": {
