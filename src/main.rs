@@ -1,6 +1,8 @@
 //! mcp-solplanet: a small local MCP server (stdio) for the Solplanet Cloud API.
 
 use mcp_solplanet::{client::Client, config::Config, server::SolplanetServer, util::compact};
+use std::io::IsTerminal;
+
 use rmcp::{ServiceExt, transport::stdio};
 
 const HELP: &str = concat!(
@@ -45,6 +47,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("mcp-solplanet {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        Some(other) if !is_known(other) => {
+            // Never fall back on the server: it would sit waiting on stdin, which looks
+            // like a hang from a terminal.
+            return Err(format!("unknown option '{other}' (see --help)").into());
+        }
+        None if std::io::stdin().is_terminal() => {
+            eprintln!(
+                "mcp-solplanet: waiting for an MCP client on stdin (Ctrl-C to quit, --help for \
+                 the terminal options)"
+            );
+        }
         _ => {}
     }
 
@@ -72,6 +85,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         service.waiting().await?;
         Ok(())
     })
+}
+
+/// The options that do something; anything else is refused.
+fn is_known(arg: &str) -> bool {
+    matches!(arg, "--check" | "--call" | "--tool")
 }
 
 /// `--check`: sanity test from a terminal, before wiring the server into a client.
@@ -139,7 +157,17 @@ async fn call(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_write;
+    use super::{is_known, is_write};
+
+    #[test]
+    fn only_the_documented_options_are_known() {
+        for arg in ["--check", "--call", "--tool"] {
+            assert!(is_known(arg), "{arg}");
+        }
+        for arg in ["--calls", "-c", "call", "--help-me", ""] {
+            assert!(!is_known(arg), "{arg}");
+        }
+    }
 
     #[test]
     fn call_refuses_what_looks_like_a_write() {
