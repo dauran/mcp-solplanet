@@ -95,13 +95,17 @@ Use an absolute path (no `~`). Add `"SOLPLANET_ALLOW_WRITE": "1"` to enable the 
 |---|---|
 | `get_realtime` | PV, load, battery, grid power (W) and battery SOC (%), with charging/discharging and importing/exporting states |
 | `get_today_summary` | Today's production and consumption split, self-consumption / self-sufficiency rates (day, month, year, total), savings, buy/sell prices, weather |
-| `get_history` | `daily` (hourly kWh by default, or raw 10-min kW) incl. battery charge/discharge and SOC; `week` / `month` (kWh per day); `year` (per month); `total` (per year). Optional `series` filter |
+| `get_history` | `daily` (hourly kWh by default, or raw 10-min kW) incl. battery charge/discharge and SOC; `week` / `month` (kWh per day); `year` (per month); `total` (per year). Optional `series` filter. `totals_kwh` from the energy counters: PV (DC) and AC production, self-consumed, exported, net battery, consumption and import. Slots not measured yet are `null`, the one in progress is flagged in `notes` |
 | `get_battery_config` | Battery work mode, charge/discharge SOC limits, the stored time-of-use plan of each weekday, custom-mode slots (decoded) |
 | `get_device_status` | Inverter detail (MPPT strings, phases, battery voltage/current/SOH), its latest internal temperature, battery modules, active alarms |
 | `set_time_of_use_plan` ✍️ | Programs the TOU plan for given weekdays (e.g. grid charging during off-peak hours up to a target SOC) |
 | `set_battery_mode` ✍️ | Switches the work mode (`self_consumption`, `backup`, `custom`, `time_of_use`, `off_grid`) and/or the SOC limits |
 
 Conventions: `battery_w > 0` = discharging, `< 0` = charging. `grid_w > 0` = importing, `< 0` = exporting.
+
+`get_history` time slots: a raw daily point `"09:00"` covers 09:00–09:10, an hourly one 09:00–10:00. `week`, `month` and `year` only hold days that are over: today shows in `daily` and `get_today_summary`. The totals come from counters and the daily series from power samples, so summing a series can be a few % off its total. Details in [`docs/solplanet-api.md`](docs/solplanet-api.md#history).
+
+> **0.2.0 breaking change**: `get_history.totals_kwh` is now `production {ac, dc, self_consumed, exported, battery_net}` and `consumption {total, from_production, imported}`. The former `production.dc` was the AC output (Solplanet's own key is misnamed); `production.dc` is now the real PV (DC) energy.
 
 ### Write tools ✍️
 

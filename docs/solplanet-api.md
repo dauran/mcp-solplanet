@@ -42,7 +42,7 @@ Parameters go in the **query string**, and the password is sent in plain text (o
 
 ### ✅ `GET /plant/detail/international?id={id}`
 
-`result.{permissions, weather, detail}`. Useful `detail` fields: `ePower` (W), `eToday` / `eTotal` (kWh), `dailyProduction` `{ac, dc, consumption}`, `dailyConsumption` `{consumed, feedIn, supplied}`, `dayRate` / `monthRate` / `yearRate` / `totalRate` `{selfConsumption, selfSufficiency}`, `buyxs` / `gainxs` (buy/sell price), `savings`, `totalpower`, `timezone`. It also returns a `portkey` internal key, which should never be logged.
+`result.{permissions, weather, detail}`. Useful `detail` fields: `ePower` (W), `eToday` / `eTotal` (kWh), `dailyProduction` `{ac, dc, consumption}` (✅ 2026-12-10: today's AC output and **DC (PV) counter**, e.g. `ac: 5.2, dc: 6.4`; the only place where today's DC energy shows), `dailyConsumption` `{consumed, feedIn, supplied}`, `dayRate` / `monthRate` / `yearRate` / `totalRate` `{selfConsumption, selfSufficiency}`, `buyxs` / `gainxs` (buy/sell price), `savings`, `totalpower`, `timezone`. It also returns a `portkey` internal key, which should never be logged.
 
 ### Others
 
@@ -68,8 +68,8 @@ An empty `isno` means the whole station.
 {
   "x": ["00:00", "00:10"],
   "unit": "kW",
-  "productionData":  {"dc": 50.6, "selfConsumption": 34.19, "battery": 16.5, "gridFeedIn": 16.41},
-  "consumptionData": {"consumption": 41.74, "selfConsumption": 34.19, "gridSupplied": 7.55},
+  "productionData":  {"dc": 42.6, "selfConsumption": 30.1, "battery": 8.2, "gridFeedIn": 12.5},
+  "consumptionData": {"consumption": 38.4, "selfConsumption": 30.1, "gridSupplied": 8.3},
   "data": {
     "ac": [], "dc": [], "consumption": [], "supplied": [], "feedIn": [],
     "acFeedIn": [], "selfConsumption": [],
@@ -78,7 +78,28 @@ An empty `isno` means the whole station.
 }
 ```
 
-`batteryCharge`, `batteryDischarge`, `soc`, `selfConsumption` and `acFeedIn` only exist for `daily`. Values are **strings** for daily/week/month and **numbers** for year/total. `supplied` = imported from the grid, `feedIn` = exported.
+`batteryCharge`, `batteryDischarge`, `soc`, `selfConsumption` and `acFeedIn` only exist for `daily`. Values are **strings** for daily/week/month and **numbers** for year/total. Series: `dc` = PV (DC) output, `ac` = inverter AC output, `supplied` = imported from the grid, `feedIn` = exported.
+
+### Totals: `productionData.dc` is AC ✅ (2026-12-10)
+
+| Key | What it is |
+|---|---|
+| `productionData.dc` | **The inverter's AC output, despite its name**: it equals `selfConsumption + gridFeedIn` (42.6 = 30.1 + 12.5 in the example above) and the day's value in the `ac` series of the month chart, not in its `dc` series. Same on week, month and year. |
+| `productionData.selfConsumption` / `gridFeedIn` | AC output used in the house / exported |
+| `productionData.battery` | Net energy stored, charged − discharged (> 0 = stored, < 0 on a day the battery ends emptier) |
+| `consumptionData.consumption` / `selfConsumption` / `gridSupplied` | House consumption, its part covered by the production, its part imported |
+
+There is **no DC (PV) total** in the answer. Per day it is the `dc` series of the **month** chart (the web app's "Energy production (DC)"), and for today `detail/international` → `dailyProduction.dc`. The battery is DC-coupled: its charge never reaches the AC side and its discharge adds to it, so AC can exceed DC on a day the battery empties.
+
+### Time slots ✅ (2026-12-10)
+
+- **A daily point is labelled by the start of its slot**: `"20:30"` is the mean of the 5-minute samples received from 20:30 to 20:40. Observed live: three minutes into a slot its point held the one sample received so far, nine minutes in it held the mean of the two. An hour `"09:00"` built from these points covers 09:00–10:00.
+- **Padding is `0.0`, not empty**: for today, the slots after now come back as `"0.0"` (SOC included), and the slot in progress is partial and still moving.
+- **week / month / year only hold days that are over**: today, and the days after it, are `0.0` until the day ends, and the period's `productionData` / `consumptionData` leave today out too (`detail/international.eTotal` has it). When exactly a day is added after midnight has not been timed yet 🔍.
+
+### Counters vs samples
+
+`productionData`, `consumptionData` and the week/month/year values come from energy counters (0.1 kWh steps for production). The daily series are averages of power samples, so their sum / 6 drifts from the counters by a few %, more on cloudy days: about −5 % for PV on an overcast day, −0.1 % on a clear one, and a few % either way for the grid import. Use the counters for energy, the series for shapes.
 
 ## Devices
 
