@@ -22,6 +22,7 @@ use crate::util::{Date, LocalNow, compact, num, round, watts_field};
 
 type ToolResult = Result<String, String>;
 type Params = Vec<(&'static str, String)>;
+type Shape = fn(&Value) -> Value;
 
 const INSTRUCTIONS: &str = "Solplanet home solar installation (PV + hybrid inverter + battery). \
 Sign conventions everywhere: battery_w > 0 = discharging, < 0 = charging; \
@@ -335,8 +336,10 @@ impl SolplanetServer {
         to_json(&Value::Object(out))
     }
 
-    /// Hardware status: inverter (per-MPPT PV strings, per-phase output, battery voltage /
-    /// current / SOH), its latest internal temperature, battery modules and active alarms.
+    /// Hardware status: inverter (AC power, per-MPPT PV strings, per-phase grid and backup
+    /// outputs, battery pack voltage / current / SOH / temperature), its latest internal
+    /// temperature, battery modules and battery alarms (empty lists = none active). Module
+    /// voltage / current / power are pack-level values, repeated on every module.
     #[tool(annotations(
         title = "Device status and alarms",
         read_only_hint = true,
@@ -347,11 +350,12 @@ impl SolplanetServer {
         let id = s.plant_id.clone();
         let isno = s.isno.clone();
         let mut out = Map::new();
-        let sections: [(&str, &str, Params); 3] = [
+        let sections: [(&str, &str, Params, Shape); 3] = [
             (
                 "inverter",
                 "/plant/storage/detail/v2",
                 vec![("id", id.clone()), ("isno", isno.clone())],
+                shape_inverter,
             ),
             (
                 "batteries",
@@ -361,16 +365,27 @@ impl SolplanetServer {
                     ("pageSize", "10".into()),
                     ("stationId", id.clone()),
                 ],
+                shape_batteries,
             ),
             (
                 "alarms",
                 "/tbinverterstorage/warnOrErrorDetail",
                 vec![("stationId", id), ("isno", isno)],
+                shape_alarms,
             ),
         ];
-        for (name, path, params) in sections {
-            let v = match self.client.get(path, &params).await {
-                Ok(v) => compact(v, NOISE),
+        for (name, path, params, shape) in sections {
+            let shaped = self.client.get(path, &params).await.map(|v| match v {
+                Value::Null => json!({}),
+                v => shape(&v),
+            });
+            let v = match shaped {
+                // Nothing recognised in a successful answer: the payload moved or changed.
+                // Say so instead of returning an empty section that reads as "all clear".
+                Ok(Value::Object(o)) if o.is_empty() => {
+                    json!({ "error": format!("{path}: unexpected or empty payload") })
+                }
+                Ok(v) => v,
                 Err(e) => json!({ "error": e.to_string() }),
             };
             out.insert(name.into(), v);
@@ -918,6 +933,95 @@ fn to_hourly(x: &[String], vals: &[Option<f64>], last: bool) -> Vec<Option<f64>>
         .collect()
 }
 
+/// `{p, v, i}` rows of `storage/detail/v2` (one per MPPT or per phase), labelled by `label`.
+fn shape_rows(list: Option<&Value>, label: (&str, &str), power_key: &str) -> Value {
+    let rows = list.and_then(Value::as_array).into_iter().flatten();
+    rows.map(|r| {
+        let mut m = Map::new();
+        m.insert(label.1.into(), r.get(label.0).cloned().unwrap_or_default());
+        m.insert("voltage_v".into(), json!(r.get("v").and_then(num)));
+        m.insert("current_a".into(), json!(r.get("i").and_then(num)));
+        m.insert(power_key.into(), json!(r.get("p").and_then(num)));
+        compact(Value::Object(m), NOISE)
+    })
+    .collect()
+}
+
+/// Hybrid inverter detail (`storage/detail/v2`). Energy counters (`etd`, `eto`) and the
+/// timestamps are left out: their scaling / time zone are unreliable (see the API notes).
+fn shape_inverter(d: &Value) -> Value {
+    let n = |k: &str| d.get(k).and_then(num);
+    compact(
+        json!({
+            "ac_w": n("pac"),
+            "pv_strings": shape_rows(d.get("pvList"), ("mppt", "mppt"), "power_w"),
+            // On the AC side `p` is exactly v × i, i.e. apparent power.
+            "ac_phases": shape_rows(d.get("acList"), ("unit", "phase"), "power_va"),
+            "backup_phases": shape_rows(d.get("epsList"), ("unit", "phase"), "power_va"),
+            "battery": {
+                "soc_pct": n("soc"),
+                "soh_pct": n("soh"),
+                "voltage_v": n("battery_voltage"),
+                "current_a": n("battery_current"),
+                "power_w": n("battery_power"),
+                "temp_c": n("battery_temp"),
+            },
+        }),
+        NOISE,
+    )
+}
+
+/// Battery modules of `plant/batteryList` (`records[].batteryList[]`), without the paging
+/// envelope, internal ids and serials.
+fn shape_batteries(v: &Value) -> Value {
+    let records = v.get("records").and_then(Value::as_array);
+    records
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.get("batteryList").and_then(Value::as_array))
+        .flatten()
+        .map(|b| {
+            let n = |k: &str| b.get(k).and_then(num);
+            compact(
+                json!({
+                    "index": n("batteryHost"),
+                    "model": b.get("context"),
+                    "manufacturer": b.get("manufactoty"),
+                    "part_no": b.get("partno"),
+                    "soc_pct": n("bat_soc"),
+                    "soh_pct": n("bat_soh"),
+                    "voltage_v": n("voltage"),
+                    "current_a": n("current"),
+                    "power_w": n("bat_pac"),
+                    "temp_c": n("temp"),
+                    "firmware": b.get("softwarever"),
+                    "hardware": b.get("hardwarever"),
+                    // "2026.11.30 08:12" → "2026-11-30 08:12"
+                    "updated_at": b.get("insdt").and_then(Value::as_str).map(|t| t.replace('.', "-")),
+                }),
+                NOISE,
+            )
+        })
+        .collect()
+}
+
+/// Alarm lists of `warnOrErrorDetail`. Empty lists are kept: they are the "no alarm" answer.
+fn shape_alarms(m: &Value) -> Value {
+    let lists = m.as_object().into_iter().flatten();
+    Value::Object(
+        lists
+            .map(|(k, v)| {
+                let key = match k.as_str() {
+                    "battery_error_state" => "battery_errors",
+                    "battery_warn_state" => "battery_warnings",
+                    other => other,
+                };
+                (key.to_owned(), compact(v.clone(), NOISE))
+            })
+            .collect(),
+    )
+}
+
 fn shape_battery_detail(d: &Value) -> Value {
     let mod_r = d.get("mod_r").and_then(num).unwrap_or(-1.0) as i64;
     let typ = d.get("type").and_then(num).unwrap_or(-1.0) as i64;
@@ -1022,6 +1126,69 @@ mod tests {
         assert_eq!(r["battery_state"], "discharging");
         assert_eq!(r["grid_state"], "importing");
         assert_eq!(r["soc_pct"], 11.0);
+    }
+
+    #[test]
+    fn device_status_is_shaped() {
+        // Payload shapes as seen on 2026-11-30, trimmed, with made-up values.
+        let detail = json!({
+            "battery_state": 3, "battery_power": 1520, "eto": 12.34, "battery_voltage": 305,
+            "pvList": [{"p": 46, "mppt": "MPPT1", "v": 241.7, "i": 0.19},
+                       {"p": 0, "mppt": "MPPT4", "v": 0, "i": 0}],
+            "soc": 52, "timeStr": "05.06.2026,03:20", "ludt": 1_780_000_000_000_i64,
+            "epsList": [{"p": 0, "unit": "U", "v": 229.8, "i": 0}],
+            "soh": 98, "battery_current": 5.0, "pac": 1480, "etd": 310,
+            "batteryDetail": {"charge_max": 100, "mod_r": 2},
+            "acList": [{"p": 690, "unit": "U", "v": 230.0, "i": 3.0}],
+            "battery_temp": 18.5
+        });
+        let inv = shape_inverter(&detail);
+        assert_eq!(inv["ac_w"], 1480.0);
+        assert_eq!(
+            inv["pv_strings"][0],
+            json!({"mppt": "MPPT1", "voltage_v": 241.7, "current_a": 0.19, "power_w": 46.0})
+        );
+        assert_eq!(
+            inv["pv_strings"][1]["power_w"], 0.0,
+            "idle strings are kept"
+        );
+        assert_eq!(inv["ac_phases"][0]["phase"], "U");
+        assert_eq!(inv["ac_phases"][0]["power_va"], 690.0);
+        assert_eq!(inv["backup_phases"][0]["voltage_v"], 229.8);
+        assert_eq!(
+            inv["battery"],
+            json!({"soc_pct": 52.0, "soh_pct": 98.0, "voltage_v": 305.0,
+                   "current_a": 5.0, "power_w": 1520.0, "temp_c": 18.5})
+        );
+        for dropped in ["eto", "etd", "timeStr", "ludt", "batteryDetail"] {
+            assert!(inv.get(dropped).is_none());
+        }
+        assert_eq!(shape_inverter(&json!({"unexpected": 1})), json!({}));
+
+        let list = json!({
+            "currentPageNum": 1, "pageSize": 10, "totalSize": 0,
+            "records": [{"psno": "DONGLE", "batteryList": [{
+                "bat_pac": "1520.00", "bat_soc": 52, "bat_soh": 98, "batteryHost": 1,
+                "context": "Ai-HB G2 series", "current": 5.0, "hardwarever": "V2.0",
+                "id": "module-1", "insdt": "2026.06.05 10:20", "isno": "INVERTER",
+                "manufactoty": "AISWEI", "partno": "PN-0000001", "psno": "DONGLE",
+                "softwarever": "V1.2.3", "temp": 18.5, "voltage": 305.0
+            }]}]
+        });
+        let bats = shape_batteries(&list);
+        assert_eq!(
+            bats,
+            json!([{"index": 1.0, "model": "Ai-HB G2 series", "manufacturer": "AISWEI",
+                    "part_no": "PN-0000001", "soc_pct": 52.0, "soh_pct": 98.0,
+                    "voltage_v": 305.0, "current_a": 5.0, "power_w": 1520.0, "temp_c": 18.5,
+                    "firmware": "V1.2.3", "hardware": "V2.0",
+                    "updated_at": "2026-06-05 10:20"}])
+        );
+        assert_eq!(shape_batteries(&json!({"records": []})), json!([]));
+
+        let none = shape_alarms(&json!({"battery_error_state": [], "battery_warn_state": []}));
+        assert_eq!(none, json!({"battery_errors": [], "battery_warnings": []}));
+        assert_eq!(shape_alarms(&Value::Null), json!({}));
     }
 
     fn d(s: &str) -> Date {

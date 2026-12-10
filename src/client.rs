@@ -5,7 +5,8 @@
 //! - Auth needs both the `token` header and the `apitoken` cookie (a JWT), both
 //!   returned by login. Missing/expired → HTTP 444 and/or `code: "I400xx"`
 //!   (`I400MP` no token, `I400JR` no/invalid cookie) → one re-login + retry.
-//! - Payload lives in `result` (most endpoints) or `data` (login).
+//! - Payload lives in `result` (most endpoints), `data` (login), `deviceList.data`
+//!   (`storage/detail/v2`) or `map` (`warnOrErrorDetail`).
 //! - Remote commands answer `code: 10012` when the dongle is offline.
 //! - Writes pass everything in the query string, `cmd` being a JSON string.
 
@@ -322,12 +323,7 @@ fn interpret(path: &str, status: StatusCode, body: Value) -> Result<Value> {
         return Err(ApiError::Auth(format!("{path}: token rejected")));
     }
     match code.as_deref() {
-        Some("200") if status.is_success() => Ok(body
-            .get("result")
-            .filter(|v| !v.is_null())
-            .or_else(|| body.get("data"))
-            .cloned()
-            .unwrap_or(Value::Null)),
+        Some("200") if status.is_success() => Ok(payload(&body)),
         Some(CODE_OFFLINE) => Err(ApiError::Offline(format!(
             "{path}: the dongle/inverter did not answer (code 10012), retry later"
         ))),
@@ -339,10 +335,32 @@ fn interpret(path: &str, status: StatusCode, body: Value) -> Result<Value> {
     }
 }
 
+/// The payload's key depends on the endpoint: `result` (most of them), `data` (login),
+/// `deviceList.data` (`storage/detail/v2`) or `map` (`warnOrErrorDetail`).
+fn payload(body: &Value) -> Value {
+    ["/result", "/data", "/deviceList/data", "/map"]
+        .into_iter()
+        .find_map(|p| body.pointer(p).filter(|v| !v.is_null()))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn payload_is_found_under_every_known_key() {
+        let ok = |body| interpret("/x", StatusCode::OK, body).unwrap();
+        let detail = ok(json!({"code": 200, "deviceList": {"data": {"soc": 47}}}));
+        assert_eq!(detail, json!({"soc": 47}));
+        let alarms = ok(json!({"code": 200, "map": {"battery_error_state": []}}));
+        assert_eq!(alarms, json!({"battery_error_state": []}));
+        let null_result = ok(json!({"code": 200, "result": null, "map": {"a": 1}}));
+        assert_eq!(null_result, json!({"a": 1}));
+        assert_eq!(ok(json!({"code": 200, "msg": "Success"})), Value::Null);
+    }
 
     #[test]
     fn success_returns_result_or_data() {

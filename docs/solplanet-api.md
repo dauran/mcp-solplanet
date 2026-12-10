@@ -8,7 +8,8 @@ These notes were reconstructed from the `cloud.solplanet.net` front-end (network
 
 - **Base URL**: `https://cloud.solplanet.net/api`
 - **Auth**: both a `token: <32 hex>` header (not `Authorization`) **and** an `apitoken=<JWT>` cookie, both returned by login. ✅ Token without the cookie → HTTP 444 `code: "I400JR"`. No token → HTTP 444 `code: "I400MP"`. Treat any 444 / `I400*` as "log in again".
-- **HTTP 200 means nothing**: always check `body.code === 200`. The payload is in `result`, or in `data` for login.
+- **HTTP 200 means nothing**: always check `body.code === 200`.
+- **The payload key depends on the endpoint** ✅: `result` for most of them, `data` for login, `deviceList.data` for `storage/detail/v2`, `map` for `warnOrErrorDetail`. An endpoint read with the wrong key looks like an empty success.
 - `msg` is in Chinese (`请求成功` = success). Ignore it.
 - Headers: `token`, `locale: en_US` (only changes the `msg` language), `Accept: application/json`.
 
@@ -106,15 +107,39 @@ There is **no DC (PV) total** in the answer. Per day it is the `dc` series of th
 | Endpoint | Returns |
 |---|---|
 | ✅ `GET /plant/invList?current=1&pageSize=10&plantId={id}` | inverters (`isno` = serial) |
-| ✅ `GET /plant/batteryList?current=1&pageSize=10&stationId={id}` | batteries: state, SN, model, power |
+| ✅ `GET /plant/batteryList?current=1&pageSize=10&stationId={id}` | battery modules, in `result.records[].batteryList[]` (see below) |
 | ✅ `GET /inverter/findOneByisno?isno={isno}` | `stationid`, `psno` (= the WiFi/LAN dongle serial, 12 chars), `maxPower`, `isStorage`, `softver`… |
-| ✅ `GET /plant/storage/detail/v2?id={id}&isno={isno}` | hybrid inverter detail: `pvList` per MPPT, `epsList` per phase, `soc`, `soh`, battery V/I/P |
+| ✅ `GET /plant/storage/detail/v2?id={id}&isno={isno}` | hybrid inverter detail, in **`deviceList.data`** (see below) |
 | ✅ `GET /plant/battery/detail?isno={isno}&stationId={id}` | battery settings (see below) |
-| ✅ `GET /tbinverterstorage/warnOrErrorDetail?stationId={id}&isno={isno}` | alarms |
+| ✅ `GET /tbinverterstorage/warnOrErrorDetail?stationId={id}&isno={isno}` | battery alarms, in **`map`**: `{"battery_error_state": [], "battery_warn_state": []}` (empty = none; the shape of an entry has not been seen yet 🔍) |
 
-`storage/detail/v2.timeStr` can lag several hours behind `plantDetailFlow`. For realtime data, use the latter.
+### `storage/detail/v2` ✅ (2026-11-30)
 
-Since 2026-12-10 `storage/detail/v2` and `/equip/invdetail/v2?isno={isno}` answer `null` on the reference inverter, with the very parameters the web app sends: do not rely on them. A wrong parameter name (`plantId` in place of `id`) is turned away with an authentication error, not a 400.
+```json
+{"code": 200, "msg": "Success", "deviceList": {"data": {
+  "pac": 1480,
+  "pvList":  [{"mppt": "MPPT1", "v": 241.7, "i": 0.19, "p": 46}, {"mppt": "MPPT4", "v": 0, "i": 0, "p": 0}],
+  "acList":  [{"unit": "U", "v": 230.0, "i": 3.0, "p": 690}],
+  "epsList": [{"unit": "U", "v": 229.8, "i": 0, "p": 0}],
+  "soc": 52, "soh": 98, "battery_voltage": 305, "battery_current": 5.0,
+  "battery_power": 1520, "battery_temp": 18.5, "battery_state": 3, "battery_comm_state": 10,
+  "etd": 310, "etdUnit": "kWh", "eto": 12.34, "etoUnit": "MWh", "hto": "180", "htoUnit": "h",
+  "timeStr": "05.06.2026,03:20", "ludt": 1780000000000,
+  "batteryDetail": {"mod_r": 2, "type": 1, "muf": 5, "mod": 9, "num": 6, "charge_max": 100, "discharge_max": 10}
+}}}
+```
+
+- `isno` is mandatory: without it the answer is `code: 500`, `msg: 空指针` (null pointer).
+- `pvList` = one row per MPPT (W), `acList` = grid-side phases U/V/W, `epsList` = backup (EPS) output. On the AC rows `p` is exactly `v × i`, so it is apparent power (VA), not the real power: the three phases can add up to well above `pac`.
+- **`timeStr` / `ludt` are shifted, not stale**: they read 7 h behind the plant's local time, yet every value matched a `batteryList` read at the same minute. The 7 h gap is UTC+8 minus the plant's UTC+1. Do not use them as the data's age.
+- **Energy counters are mis-scaled**: `etd` is labelled kWh but holds the day's kWh × 100, `eto` is labelled MWh but holds the total in tens of kWh (× 10 gives kWh). Use `detail/international` for energy.
+- `battery_state: 3` while discharging. Other values, and the sign of `battery_power` while charging, are not known yet 🔍.
+
+### `batteryList` ✅
+
+`result.records[]` = one entry per dongle (`psno`), each with a `batteryList[]` of modules: `batteryHost` (1-based index), `context` (model), `manufactoty` (sic), `partno`, `bat_soc`, `bat_soh`, `voltage`, `current`, `bat_pac` (a string, W), `temp`, `softwarever`, `hardwarever`, `insdt` (last data, `yyyy.MM.dd HH:mm`, plant local time), `createdt` (commissioning), `capacity` (unit unknown 🔍). `voltage` / `current` / `bat_pac` / `bat_soc` are pack-level values repeated on every module. `isno` here is the inverter's serial, not the module's.
+
+Read under `result`, `storage/detail/v2` looks like a `null` success: its payload is in `deviceList.data`. `/equip/invdetail/v2?isno={isno}` was also read as `null` on 2026-12-10, probably for the same reason (its payload key is not known yet 🔍). A wrong parameter name (`plantId` in place of `id`) is turned away with an authentication error, not a 400.
 
 ### Inverter curves
 
