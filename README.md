@@ -131,7 +131,7 @@ let server = SolplanetServer::new(Client::new(cfg)?);
 let json = server.call("get_realtime", "{}").await?;
 ```
 
-Nothing is read from the environment and `/usr/bin/security` is never run on that path. The write tools answer only with `allow_write: true`, and keep their `dry_run` default. `mcp-solplanet --tool <name> ['<json>']` runs the same call from a terminal.
+Nothing is read from the environment and `/usr/bin/security` is never run on that path. The write tools answer only with `allow_write: true`, and keep their `dry_run` default. `mcp-solplanet --tool <name> ['<json>']` runs the same call from a terminal. `mcp-solplanet --call <path> [key=value…]` sends one raw `GET` to explore the API (`{plant}`, `{isno}` and `{psno}` stand for the discovered station); it refuses the paths that change something.
 
 ## Environment
 
