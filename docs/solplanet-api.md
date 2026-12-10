@@ -113,7 +113,7 @@ There is **no DC (PV) total** in the answer. Per day it is the `dc` series of th
 | ✅ `GET /plant/battery/detail?isno={isno}&stationId={id}` | battery settings (see below) |
 | ✅ `GET /tbinverterstorage/warnOrErrorDetail?stationId={id}&isno={isno}` | battery alarms, in **`map`**: `{"battery_error_state": [], "battery_warn_state": []}` (empty = none; the shape of an entry has not been seen yet 🔍) |
 
-### `storage/detail/v2` ✅ (2026-11-30)
+### `storage/detail/v2` ✅ (2026-11-30, 2026-12-10)
 
 ```json
 {"code": 200, "msg": "Success", "deviceList": {"data": {
@@ -132,8 +132,9 @@ There is **no DC (PV) total** in the answer. Per day it is the `dc` series of th
 - `isno` is mandatory: without it the answer is `code: 500`, `msg: 空指针` (null pointer).
 - `pvList` = one row per MPPT (W), `acList` = grid-side phases U/V/W, `epsList` = backup (EPS) output. On the AC rows `p` is exactly `v × i`, so it is apparent power (VA), not the real power: the three phases can add up to well above `pac`.
 - **`timeStr` / `ludt` are shifted, not stale**: they read 7 h behind the plant's local time, yet every value matched a `batteryList` read at the same minute. The 7 h gap is UTC+8 minus the plant's UTC+1. Do not use them as the data's age.
-- **Energy counters are mis-scaled**: `etd` is labelled kWh but holds the day's kWh × 100, `eto` is labelled MWh but holds the total in tens of kWh (× 10 gives kWh). Use `detail/international` for energy.
-- `battery_state: 3` while discharging. Other values, and the sign of `battery_power` while charging, are not known yet 🔍.
+- **Energy counters are mis-scaled**: `etd` is labelled kWh but holds the day's kWh × 100, `eto` is labelled MWh but holds the total in tens of kWh (× 10 gives kWh). Seen on two different days against `detail/international`. Use `detail/international` for energy.
+- `battery_state`: `1` idle, `3` discharging. The charging value, and the sign of `battery_power` while charging, are not known yet 🔍.
+- `pac` goes negative at night: the inverter's own draw, a few tens of W, while the AC rows still show current on every phase.
 
 ### `batteryList` ✅
 
