@@ -1,6 +1,12 @@
 //! mcp-solplanet: a small local MCP server (stdio) for the Solplanet Cloud API.
 
-use mcp_solplanet::{client::Client, config::Config, server::SolplanetServer, util::compact};
+use mcp_solplanet::{
+    client::{Client, Origin},
+    config::Config,
+    server::SolplanetServer,
+    session::Store,
+    util::compact,
+};
 use std::io::IsTerminal;
 
 use rmcp::{ServiceExt, transport::stdio};
@@ -67,7 +73,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     rt.block_on(async {
-        let client = Client::new(Config::from_env())?;
+        let cfg = Config::from_env();
+        let store = session_store(&cfg);
+        let client = Client::with_store(cfg, store)?;
         if arg.as_deref() == Some("--check") {
             return check(&client).await;
         }
@@ -87,6 +95,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     })
 }
 
+/// Where the session is kept between runs: the login keychain on macOS, so that a new
+/// process does not sign in again (Solplanet's sign-in is the part of the API that fails).
+fn session_store(cfg: &Config) -> Store {
+    if cfg!(target_os = "macos") {
+        match Store::keychain(&cfg.keychain_service) {
+            Ok(store) => return store,
+            Err(e) => eprintln!("mcp-solplanet: {e}; the session stays in memory"),
+        }
+    }
+    Store::default()
+}
+
 /// The options that do something; anything else is refused.
 fn is_known(arg: &str) -> bool {
     matches!(arg, "--check" | "--call" | "--tool")
@@ -102,6 +122,23 @@ async fn check(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         s.psno,
         s.max_power_w.map_or("?".into(), |w| w.to_string())
     );
+    if let Some((origin, expires_at)) = client.session_info().await {
+        let origin = match origin {
+            Origin::Configured => "SOLPLANET_TOKEN",
+            Origin::Stored => "reused from the keychain",
+            Origin::SignedIn => "new sign-in",
+        };
+        let days = expires_at.map(|exp| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            format!(
+                ", apitoken expires in {:.1} days",
+                (exp - now) as f64 / 86_400.0
+            )
+        });
+        eprintln!("session: {origin}{}", days.unwrap_or_default());
+    }
     let flow = client
         .get("/plant/plantDetailFlow", &[("plantId", s.plant_id.clone())])
         .await?;
