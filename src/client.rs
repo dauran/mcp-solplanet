@@ -5,6 +5,8 @@
 //! - Auth needs both the `token` header and the `apitoken` cookie (a JWT), both
 //!   returned by login. Missing/expired → HTTP 444 and/or `code: "I400xx"`
 //!   (`I400MP` no token, `I400JR` no/invalid cookie) → one re-login + retry.
+//! - The sign-in itself is fragile (HTTP 504, `code: 500` for hours): the session is kept
+//!   in a [`Store`] and reused across runs, see `session.rs`.
 //! - Payload lives in `result` (most endpoints), `data` (login), `deviceList.data`
 //!   (`storage/detail/v2`) or `map` (`warnOrErrorDetail`).
 //! - Remote commands answer `code: 10012` when the dongle is offline.
@@ -18,9 +20,12 @@ use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::config::Config;
+use crate::session::{Session, Store};
 use crate::util::{find_scalar, num};
 
 const CODE_OFFLINE: &str = "10012";
+/// Sign-in refused: wrong account or password.
+const CODE_BAD_LOGIN: &str = "20001";
 /// Auth failures: `I400MP` (no token), `I400JR` (missing/invalid `apitoken` cookie).
 const CODE_AUTH_PREFIX: &str = "I400";
 
@@ -57,34 +62,50 @@ pub struct Station {
     pub max_power_w: Option<f64>,
 }
 
-/// Credentials returned by login: `token` header + `apitoken` cookie.
-#[derive(Clone, PartialEq, Eq)]
-struct Session {
-    token: String,
-    apitoken: Option<String>,
+/// How the session in use was obtained, for `--check`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// `SOLPLANET_TOKEN` (or the host's configuration).
+    Configured,
+    /// Left in the store by an earlier run.
+    Stored,
+    /// A sign-in of this process.
+    SignedIn,
 }
 
 pub struct Client {
     cfg: Config,
     http: reqwest::Client,
-    session: Mutex<Option<Session>>,
+    store: Store,
+    session: Mutex<Option<(Session, Origin)>>,
     station: OnceCell<Station>,
 }
 
 impl Client {
+    /// A client that keeps its session in memory only.
     pub fn new(cfg: Config) -> Result<Self> {
+        Self::with_store(cfg, Store::default())
+    }
+
+    /// A client that keeps its session in `store` and reuses it across runs: it only
+    /// signs in when there is none, or when the server rejects it.
+    pub fn with_store(cfg: Config, store: Store) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(cfg.timeout_secs))
             .user_agent(concat!("mcp-solplanet/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| ApiError::Other(format!("cannot build HTTP client: {e}")))?;
-        let session = Mutex::new(cfg.token.clone().map(|token| Session {
-            token,
-            apitoken: cfg.apitoken.clone(),
+        let session = Mutex::new(cfg.token.clone().map(|token| {
+            let s = Session {
+                token,
+                apitoken: cfg.apitoken.clone(),
+            };
+            (s, Origin::Configured)
         }));
         Ok(Self {
             cfg,
             http,
+            store,
             session,
             station: OnceCell::new(),
         })
@@ -92,6 +113,15 @@ impl Client {
 
     pub fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    /// The session in use and how it was obtained (`None` before the first request).
+    pub async fn session_info(&self) -> Option<(Origin, Option<i64>)> {
+        self.session
+            .lock()
+            .await
+            .as_ref()
+            .map(|(s, origin)| (*origin, s.expires_at()))
     }
 
     pub async fn get(&self, path: &str, params: &[(&str, String)]) -> Result<Value> {
@@ -111,10 +141,17 @@ impl Client {
                 .await
             {
                 Err(ApiError::Auth(msg)) if !relogged => {
-                    // Session expired: drop it and log in again, once.
+                    // Session expired: drop it (here and in the store) and sign in, once.
                     let mut guard = self.session.lock().await;
-                    if guard.as_ref() == Some(&session) {
+                    if guard.as_ref().is_some_and(|(s, _)| s == &session) {
                         *guard = None;
+                        if self.stored_session() == Some(session) {
+                            if let Err(e) = self.store.forget() {
+                                eprintln!(
+                                    "mcp-solplanet: could not drop the rejected session: {e}"
+                                );
+                            }
+                        }
                     }
                     drop(guard);
                     if !self.can_login() {
@@ -133,13 +170,35 @@ impl Client {
         self.cfg.account.is_some()
     }
 
+    /// The session the store holds for the configured account. A store that cannot be read
+    /// is reported once and treated as empty: signing in still works.
+    fn stored_session(&self) -> Option<Session> {
+        let account = self.cfg.account.as_deref()?;
+        self.store
+            .load(account)
+            .inspect_err(|e| eprintln!("mcp-solplanet: could not read the stored session: {e}"))
+            .ok()
+            .flatten()
+    }
+
+    /// The session in memory, else the one in the store, else a new sign-in.
     async fn ensure_session(&self) -> Result<Session> {
         let mut guard = self.session.lock().await;
-        if let Some(s) = guard.as_ref() {
+        if let Some((s, _)) = guard.as_ref() {
             return Ok(s.clone());
         }
+        if let Some(s) = self.stored_session() {
+            *guard = Some((s.clone(), Origin::Stored));
+            return Ok(s);
+        }
         let s = self.login().await?;
-        *guard = Some(s.clone());
+        if let Some(account) = &self.cfg.account
+            && let Err(e) = self.store.save(account, &s)
+        {
+            // Not fatal: the session is in memory, the next run signs in again.
+            eprintln!("mcp-solplanet: could not store the session: {e}");
+        }
+        *guard = Some((s.clone(), Origin::SignedIn));
         Ok(s)
     }
 
@@ -152,10 +211,7 @@ impl Client {
         let data = self
             .send(Method::POST, "/user/login", &params, None)
             .await
-            .map_err(|e| match e {
-                ApiError::Other(m) => ApiError::Auth(m),
-                e => e,
-            })?;
+            .map_err(login_error)?;
         let field = |k: &str| {
             data.get(k)
                 .and_then(Value::as_str)
@@ -302,6 +358,22 @@ impl Client {
     }
 }
 
+/// A failed sign-in. A refused account or password is an authentication error; anything
+/// else (HTTP 504 from the gateway, `code: 500`) is Solplanet's sign-in failing on its side,
+/// which has lasted hours while the rest of the API kept working.
+fn login_error(e: ApiError) -> ApiError {
+    match e {
+        ApiError::Other(m) if m.contains(&format!("code {CODE_BAD_LOGIN}")) => {
+            ApiError::Auth(format!("{m} (wrong account or password)"))
+        }
+        ApiError::Other(m) => ApiError::Other(format!(
+            "Solplanet's sign-in is failing on its side ({m}); there is no stored session to \
+             fall back on: retry later"
+        )),
+        e => e,
+    }
+}
+
 /// Map an HTTP status + JSON envelope to a payload or a typed error.
 fn interpret(path: &str, status: StatusCode, body: Value) -> Result<Value> {
     let code = body.get("code").map(|c| match c {
@@ -401,5 +473,57 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(off, ApiError::Offline(_)));
+    }
+
+    #[test]
+    fn a_failing_sign_in_is_not_a_wrong_password() {
+        let gateway = login_error(ApiError::Other("/user/login: HTTP 504, code none, ".into()));
+        assert!(matches!(gateway, ApiError::Other(m) if m.contains("on its side")));
+        let refused = login_error(ApiError::Other(
+            "/user/login: HTTP 200, code 20001, wrong".into(),
+        ));
+        assert!(matches!(refused, ApiError::Auth(_)));
+    }
+
+    #[tokio::test]
+    async fn a_stored_session_is_used_without_signing_in() {
+        let store = Store::default();
+        let stored = Session {
+            token: "t".into(),
+            apitoken: Some("a".into()),
+        };
+        store.save("you@example.com", &stored).unwrap();
+        let cfg = Config {
+            account: Some("you@example.com".into()),
+            password: Some("unused".into()),
+            // Nothing listens here: a sign-in would fail.
+            base_url: "http://127.0.0.1:9".into(),
+            ..Config::default()
+        };
+        let client = Client::with_store(cfg, store.clone()).unwrap();
+        assert_eq!(client.ensure_session().await.unwrap(), stored);
+        assert_eq!(
+            client.session_info().await.map(|(o, _)| o),
+            Some(Origin::Stored)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_of_another_account_is_ignored() {
+        let store = Store::default();
+        let stored = Session {
+            token: "t".into(),
+            apitoken: None,
+        };
+        store.save("someone@example.com", &stored).unwrap();
+        let cfg = Config {
+            account: Some("you@example.com".into()),
+            password: Some("unused".into()),
+            base_url: "http://127.0.0.1:9".into(),
+            timeout_secs: 2,
+            ..Config::default()
+        };
+        let client = Client::with_store(cfg, store).unwrap();
+        assert!(client.ensure_session().await.is_err());
     }
 }
