@@ -27,7 +27,7 @@ Or from a clone: `cargo build --release` → `target/release/mcp-solplanet`.
 
 ## Credentials
 
-The server logs in with your Solplanet Cloud account and keeps the token in memory. It logs in again automatically when the token expires.
+The server logs in with your Solplanet Cloud account and keeps the session (token and `apitoken` cookie) in the macOS login keychain (service `mcp-solplanet`, account `session`), so that the next run reuses it instead of signing in again. It only signs in when there is no session yet or when Solplanet rejects it. That matters: Solplanet's sign-in is the fragile part of its API, and it has failed for hours (HTTP 504, `code 500`) while everything else, and the official app with its existing session, kept working. Off macOS the session stays in memory.
 
 **macOS (recommended): keychain.** Store the password once:
 
@@ -48,6 +48,7 @@ Check the setup from a terminal:
 ```sh
 SOLPLANET_ACCOUNT=you@example.com mcp-solplanet --check
 # ok: plant 1234567 / inverter UR020K… (psno …, max 20000 W)
+# session: reused from the keychain, apitoken expires in 6.2 days
 # {"pv":310.0,"pv_u":"W", …}
 ```
 
@@ -134,6 +135,8 @@ let cfg = Config {
 let server = SolplanetServer::new(Client::new(cfg)?);
 let json = server.call("get_realtime", "{}").await?;
 ```
+
+`Client::new` keeps the session in memory. To reuse it across launches, give the client your own secret store (`session::SecretStore`, one item named `session`): `Client::with_store(cfg, session::Store::host(your_store))`.
 
 Nothing is read from the environment and `/usr/bin/security` is never run on that path. The write tools answer only with `allow_write: true`, and keep their `dry_run` default. `mcp-solplanet --tool <name> ['<json>']` runs the same call from a terminal. `mcp-solplanet --call <path> [key=value…]` sends one raw `GET` to explore the API (`{plant}`, `{isno}` and `{psno}` stand for the discovered station); it refuses the paths that change something.
 

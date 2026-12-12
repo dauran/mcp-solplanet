@@ -21,6 +21,9 @@ POST /api/user/login?account=<email>&password=<password>
 
 Parameters go in the **query string**, and the password is sent in plain text (over HTTPS, no client-side hashing). Response: `data.token` (→ `token` header), `data.apitoken` (a ~570-char JWT, → `apitoken` cookie; the front sets it with a 7-day expiry), `data.ipaddr`, `data.mobileEmail`. Lifetimes are unknown, so re-login on 444 / `I400*`.
 
+- Wrong account or password: HTTP 200, `code: 20001`, `msg: "用户名或密码错误"` ✅ (2026-12-12).
+- **The sign-in is fragile** ✅ (2026-12-11/12): for a whole day it answered HTTP 504 from the Aliyun API gateway (`X-Ca-Error-Code: D504TO`, "Backend service request timeout"), then HTTP 200 `code: 500`, `msg: "运行时异常"` (runtime exception) for a real account, while a made-up account still got `20001` in 0.5 s and every other endpoint, and the official app with its existing session, kept working. The web front (`p__User__login__index` chunk, 2026-12-12) still posts to `/api/user/login` with `account` and `password` in the query string: the endpoint has not moved. Hence: keep the session and reuse it across runs, sign in only when it is rejected.
+
 ## Station
 
 ### ✅ `GET /plant/plantDetailFlow?plantId={id}`: realtime flows

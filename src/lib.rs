@@ -18,9 +18,13 @@
 //! let json = server.call("get_realtime", "{}").await?;
 //! # Ok(()) }
 //! ```
+//!
+//! [`client::Client::new`] keeps the session in memory; [`client::Client::with_store`] keeps
+//! it in the host's [`session::SecretStore`] and reuses it across launches.
 
 pub mod client;
 pub mod config;
 pub mod schedule;
 pub mod server;
+pub mod session;
 pub mod util;
