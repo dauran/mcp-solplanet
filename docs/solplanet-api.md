@@ -96,7 +96,8 @@ There is **no DC (PV) total** in the answer. Per day it is the `dc` series of th
 
 - **A daily point is labelled by the start of its slot**: `"20:30"` is the mean of the 5-minute samples received from 20:30 to 20:40. Observed live: three minutes into a slot its point held the one sample received so far, nine minutes in it held the mean of the two. An hour `"09:00"` built from these points covers 09:00–10:00.
 - **Padding is `0.0`, not empty**: for today, the slots after now come back as `"0.0"` (SOC included), and the slot in progress is partial and still moving.
-- **week / month / year only hold days that are over**: today, and the days after it, are `0.0` until the day ends, and the period's `productionData` / `consumptionData` leave today out too (`detail/international.eTotal` has it). When exactly a day is added after midnight has not been timed yet 🔍.
+- **week / month / year only hold days that are over**: today, and the days after it, are `0.0` until the day ends, and the period's `productionData` / `consumptionData` leave today out too (`detail/international.eTotal` has it). A day is added overnight: yesterday was already there at 07:30 ✅ (2026-12-15); the exact time after midnight has not been measured 🔍.
+- **A day's totals are provisional until then**: at consolidation the day's AC output (`productionData.dc`, the month's `ac`) can be revised by a few %, both in the daily chart and in the month (seen −4 % between the evening and the next morning). The DC counter did not move. Read a finished day's energy the next morning.
 
 ### Counters vs samples
 
