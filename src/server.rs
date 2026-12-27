@@ -18,7 +18,7 @@ use crate::client::{ApiError, Client};
 use crate::schedule::{
     self, BatteryMode, CHARGE_MAX_RANGE, DAYS, DISCHARGE_MAX_RANGE, Limits, PlanPriority, PlanSlot,
 };
-use crate::util::{Date, LocalNow, compact, num, round, watts_field};
+use crate::util::{Date, LocalNow, compact, num, round, to_watts, watts_field};
 
 type ToolResult = Result<String, String>;
 type Params = Vec<(&'static str, String)>;
@@ -786,6 +786,13 @@ fn shape_history(
         );
     }
 
+    // A day's series are power samples, in the unit the answer names: "W" instead of the
+    // usual "kW" on some mornings. Everything below counts in kW.
+    let daily_scale = match raw.get("unit").and_then(Value::as_str) {
+        Some(unit) if period == Period::Daily => to_watts(1.0, Some(unit)) / 1_000.0,
+        _ => 1.0,
+    };
+
     // Every series, with the padding turned into nulls.
     let data: Vec<(String, Vec<Option<f64>>)> = raw
         .get("data")
@@ -793,10 +800,18 @@ fn shape_history(
         .map(|data| {
             data.iter()
                 .map(|(name, values)| {
+                    // The state of charge is a percentage, whatever the unit of the rest.
+                    let scale = if name == "soc" { 1.0 } else { daily_scale };
                     let vals = series_values(values)
                         .into_iter()
                         .zip(slots.iter().chain(std::iter::repeat(&Slot::Done)))
-                        .map(|(v, s)| if *s == Slot::NotYet { None } else { v })
+                        .map(|(v, s)| {
+                            if *s == Slot::NotYet {
+                                None
+                            } else {
+                                v.map(|v| v * scale)
+                            }
+                        })
                         .collect();
                     (name.clone(), vals)
                 })
@@ -849,18 +864,11 @@ fn shape_history(
             (0..24).map(|h| format!("{h:02}:00")).collect(),
             "kWh per hour (soc: % at end of hour)".to_owned(),
         )
+    } else if period == Period::Daily {
+        (x, "kW (10-min average power)".to_owned())
     } else {
-        let unit = raw
-            .get("unit")
-            .and_then(Value::as_str)
-            .unwrap_or("kWh")
-            .to_owned();
-        let unit = if period == Period::Daily {
-            format!("{unit} (10-min average power)")
-        } else {
-            unit
-        };
-        (x, unit)
+        let unit = raw.get("unit").and_then(Value::as_str).unwrap_or("kWh");
+        (x, unit.to_owned())
     };
 
     let total = |obj: &str, key: &str| {
@@ -1276,6 +1284,35 @@ mod tests {
             f["totals_kwh"]["production"]["dc"], 6.3,
             "totals ignore the filter"
         );
+    }
+
+    #[test]
+    fn a_day_in_watts_reads_like_a_day_in_kilowatts() {
+        let day = |unit: &str, scale: f64| {
+            let (production, consumption) = totals();
+            json!({
+                "x": day_x(), "unit": unit,
+                "productionData": production, "consumptionData": consumption,
+                "data": {
+                    "consumption": day_points(|i| if i < 6 { 2.0 * scale } else { scale }),
+                    "dc": day_points(|i| if (60..66).contains(&i) { 6.0 * scale } else { 0.0 }),
+                    "soc": day_points(|_| 40.0),
+                }
+            })
+        };
+        let now = at("2026-06-20", 12, 0);
+        let w = window(Period::Daily, "2026-06-10", "2026-06-10", now);
+        // Without the counter, the DC total comes from the samples: it must follow too.
+        let dc = DcSource::Missing("timeout".to_owned());
+        for resolution in [Resolution::Hour, Resolution::Raw] {
+            let kw = shape_history(&day("kW", 1.0), w, resolution, None, &dc);
+            let watts = shape_history(&day("W", 1_000.0), w, resolution, None, &dc);
+            assert_eq!(watts, kw);
+            assert_eq!(watts["series"]["consumption"][0], 2.0);
+            assert_eq!(watts["series"]["soc"][0], 40.0);
+            assert_eq!(watts["totals_kwh"]["production"]["dc"], 6.0);
+            assert_eq!(watts["totals_kwh"]["consumption"]["total"], 50.0);
+        }
     }
 
     #[test]

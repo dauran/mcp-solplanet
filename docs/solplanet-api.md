@@ -60,13 +60,15 @@ Parameters go in the **query string**, and the password is sent in plain text (o
 
 | `period` | `date` | points | unit |
 |---|---|---|---|
-| `daily` | `2026-11-28` | 144 (10 min, `x` = `"00:00"` … `"23:50"`) | kW |
+| `daily` | `2026-11-28` | 144 (10 min, `x` = `"00:00"` … `"23:50"`) | kW **or W**, see below |
 | `week` | `2026-11-23,2026-11-29` (Mon,Sun) | 7 | kWh |
 | `month` | `2026-11` | 28–31 | kWh |
 | `year` | `2026` | 12 | kWh |
 | `total` | ISO datetime | 1 per year | kWh |
 
 An empty `isno` means the whole station.
+
+**The unit of a daily answer varies** ✅ (2026-12-27): `unit` is usually `"kW"`, but it was `"W"` for the current day, read early in the morning before any real production. It applies to every series of `data` except `soc`; `productionData` and `consumptionData` stay in kWh. Always convert with `unit`. What makes it switch is not known: no production yet is the likely reason 🔍.
 
 ```json
 {
